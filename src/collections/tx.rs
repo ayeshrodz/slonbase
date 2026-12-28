@@ -117,6 +117,7 @@ pub struct Imported {
 /// other non-system collections. Tables change first, then views, whose queries can read
 /// the tables created by the same import. `single` is for saving one collection (errors
 /// aren't under `collections.<i>`).
+#[allow(clippy::too_many_arguments)]
 pub async fn import(
     tx: &Transaction<'_>,
     registry: &Registry,
@@ -125,6 +126,7 @@ pub async fn import(
     single: bool,
     key: Option<&crate::secrets::SecretsKey>,
     reads_as: Option<&str>,
+    replay: bool,
 ) -> Result<Imported, ApiError> {
     let failed = if single {
         "Failed to save collection."
@@ -209,11 +211,14 @@ pub async fn import(
                 continue;
             }
             let others = Registry::new(target.iter().filter(|o| o.id != c.id).cloned().collect());
-            let found = if single {
+            let mut found = if single {
                 validate::prepare(c, old.as_deref(), &others)
             } else {
                 validate::prepare_import(c, old.as_deref(), &others)
             };
+            if replay {
+                validate::keep_back_relations(&mut found, &c.name);
+            }
             if single {
                 errors.extend(found);
             } else {

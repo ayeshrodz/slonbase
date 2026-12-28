@@ -39,6 +39,12 @@ another installation), is the existing field of the same name and type, and keep
 files. With another type it is a new field in place of the old one, whose values are lost, except
 in an import (`PUT /api/collections/import`, `app.importCollections`), which refuses it.
 
+**Relations of large collections.** A relation field has no index of its own. Deleting a record
+looks up everything that refers to it, and without an index each lookup reads the whole table: add
+one in `indexes` for each relation field of a large collection, for example
+`CREATE INDEX idx_comments_post ON comments (post)`, or for a multiple relation a GIN index,
+`CREATE INDEX idx_posts_tags ON posts USING gin (tags)`.
+
 **Record bodies** set fields by name. `tags+` / `+tags` append / prepend to a multi-valued field
 and `tags-` removes from it; `views+` / `views-` add to / subtract from a number. A text field's
 `autogeneratePattern` (any regular expression, e.g. `INV-[0-9]{6}`) fills it on create when
@@ -236,10 +242,10 @@ CREATE [UNIQUE] INDEX name ON collection [USING method] (item, ...) [INCLUDE (fi
 
 | Part | What it takes |
 |---|---|
-| `method` | `btree` (the default), `gin`, `gist`, `brin` or `hash` |
+| `method` | `btree` (the default), `gin`, `gist`, `brin` or `hash`; `hnsw` or `ivfflat` for a [vector field](data.md#vector-fields) |
 | `item` | a field, `lower(field)`, `(field->>'key')` or `JSON_EXTRACT(field, '$.a.b')`, then optionally `COLLATE NOCASE`, an operator class and `ASC` or `DESC` |
 | full text | `fts('english', title, body)`, the only item of a `gin` index |
-| operator class | `jsonb_ops`, `jsonb_path_ops`, `gin_trgm_ops`, `gist_trgm_ops`, `text_pattern_ops` |
+| operator class | `jsonb_ops`, `jsonb_path_ops`, `gin_trgm_ops`, `gist_trgm_ops`, `text_pattern_ops`; on a vector field it always follows the field's `metric`, so leave it out |
 | `condition` | fields compared with literals, combined with `AND`, `OR`, `NOT` and parentheses |
 
 An expression is used by the filters and rules that compute the same thing:
@@ -289,7 +295,8 @@ sort=-@rank
 ```
 
 With slonbase's JavaScript SDK, `sb.collection("posts").search("quick fox", { in: ["title", "body"] })`
-lists the matches, the best first.
+lists the matches, the best first; with the Python one,
+`sb.collection("posts").search("quick fox", ["title", "body"])`.
 
 `fts()` names the fields of an index, in any order; only one full-text index can cover a set of
 fields, and it can't have a `WHERE` condition. The words are a string literal, not a field or a

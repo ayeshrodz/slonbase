@@ -79,8 +79,7 @@ supported module, is internal: it may move or change in a release, and the Rust 
 doesn't use any of them by name.
 
 CI checks the supported interface with `cargo semver-checks` against the newest release of
-the same major version, and reports a change that removes or alters something in it. The
-check starts once the first release that carries the marking is tagged (see
+the same major version, and reports a change that removes or alters something in it (see
 [MAINTAINING](https://github.com/ayeshrodz/slonbase/blob/main/MAINTAINING.md#rust-interface-check)).
 
 ## Upgrades

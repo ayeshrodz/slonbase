@@ -11,5 +11,6 @@
 slonbase is maintained by one person today, and help is welcome: see the
 [roadmap](ROADMAP.md) and the issues labelled
 [`help wanted`](https://github.com/ayeshrodz/slonbase/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22).
-Regular contributors are welcome to become co-maintainers. There is no paid support and no
+Regular contributors are welcome to become co-maintainers
+([how](CONTRIBUTING.md#from-contributor-to-co-maintainer)). There is no paid support and no
 service level agreement. Issues are answered as time allows, and security reports within 7 days.

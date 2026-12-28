@@ -10,6 +10,7 @@ use crate::core::Core;
 use crate::db::NO_STATEMENT_TIMEOUT;
 use crate::error::ApiError;
 use crate::ledger::Ledger;
+use crate::passwords::{Busy, MAX_WAIT};
 use crate::records::api::password_turn;
 use crate::records::files::HeldFiles;
 use crate::records::txtask::commit_error;
@@ -42,6 +43,23 @@ pub(crate) async fn lend<F: std::future::Future>(
     work: F,
 ) -> F::Output {
     work.await
+}
+
+tokio::task_local! {
+    /// Set while a write runs: what it starts has a connection held for it already.
+    static INSIDE_WRITE: ();
+}
+
+/// Whether the caller runs inside a write (a hook of one, say).
+pub(crate) fn inside_write() -> bool {
+    INSIDE_WRITE.try_with(|()| ()).is_ok()
+}
+
+/// Runs `work` as part of a write (see [`inside_write`]).
+pub(crate) fn within_write<F: std::future::Future>(
+    work: F,
+) -> impl std::future::Future<Output = F::Output> {
+    INSIDE_WRITE.scope((), work)
 }
 
 /// A connection from the pool.
@@ -96,6 +114,8 @@ pub(crate) struct RecordWrite<'c> {
     ledger: Ledger,
     /// Whether the write may hash a password: it takes a turn before its connection.
     password: bool,
+    /// Whether it waits for that turn no longer than [`MAX_WAIT`].
+    bounded: bool,
     /// Whether the transaction runs without a statement timeout.
     unbounded: bool,
     /// Files stored before the write took its connection.
@@ -109,6 +129,7 @@ impl<'c> RecordWrite<'c> {
             core,
             ledger: Ledger::with_hooks(),
             password: false,
+            bounded: false,
             unbounded: false,
             staged: None,
         }
@@ -138,6 +159,24 @@ impl<'c> RecordWrite<'c> {
         self
     }
 
+    /// [`RecordWrite::sets_password`] for a save made in code, which waits for the turn no
+    /// longer than [`MAX_WAIT`], and is then refused as busy: it may be on a thread that the
+    /// writes ahead need for their hooks, and they would wait for each other.
+    pub(crate) fn sets_password_from_code(mut self, sets: bool) -> Self {
+        self.bounded = true;
+        self.sets_password(sets)
+    }
+
+    async fn turn(&self) -> Result<Option<tokio::sync::SemaphorePermit<'c>>, ApiError> {
+        let turn = password_turn(self.core, self.password);
+        if !self.bounded {
+            return turn.await;
+        }
+        tokio::time::timeout(MAX_WAIT, turn)
+            .await
+            .unwrap_or_else(|_| Err(Busy.into()))
+    }
+
     /// Hands the write the files stored for it before it took its connection: they are removed
     /// if it fails, as its own are. Until the transaction has begun they are removed if the
     /// write is dropped.
@@ -154,12 +193,12 @@ impl<'c> RecordWrite<'c> {
         F: for<'a> FnOnce(&'a Client, &'a mut Ledger, Outlives<'a, 'b>) -> Body<'a, T>,
     {
         let outcome = async {
-            let _turn = password_turn(self.core, self.password).await?;
+            let _turn = self.turn().await?;
             let client = pooled(self.core).await?;
             if let Some(staged) = self.staged.take() {
                 self.ledger.stage(staged.hand_over());
             }
-            body(&client, &mut self.ledger, &&()).await
+            within_write(body(&client, &mut self.ledger, &&())).await
         }
         .await;
         self.ledger.apply(self.core, outcome).await
@@ -186,14 +225,14 @@ impl<'c> RecordWrite<'c> {
     {
         let mut unknown = false;
         let outcome = async {
-            let _turn = password_turn(self.core, self.password).await?;
+            let _turn = self.turn().await?;
             let mut client = pooled(self.core).await?;
             let tx = begin(&mut client, self.unbounded).await?;
             if let Some(staged) = self.staged.take() {
                 self.ledger.stage(staged.hand_over());
             }
             let writes = HookWrites::default();
-            let work = body(&tx, &mut self.ledger, &&());
+            let work = within_write(body(&tx, &mut self.ledger, &&()));
             let value = lend(self.core, &tx, &writes, work).await;
             // (whatever the outcome: a rollback removes the files they stored)
             self.ledger.append(take_writes(&writes));

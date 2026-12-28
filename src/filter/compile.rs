@@ -194,6 +194,35 @@ impl std::fmt::Display for CompileError {
 
 impl std::error::Error for CompileError {}
 
+/// How the error of a back-relation (`comments_via_user`) starts.
+pub(crate) const BACK_RELATION: &str = "back-relations are not supported in rules and filters";
+
+impl CompileError {
+    /// Whether the expression was refused for reading a back-relation.
+    pub(crate) fn is_back_relation(&self) -> bool {
+        self.0.starts_with(BACK_RELATION)
+    }
+}
+
+/// The collection and the relation field that `name` names, if it is written as a
+/// back-relation (`{collection}_via_{field}`).
+fn back_relation_parts(name: &str) -> Option<(&str, &str)> {
+    name.rsplit_once("_via_")
+        .filter(|(collection, field)| !collection.is_empty() && !field.is_empty())
+}
+
+fn back_relation(name: &str) -> CompileError {
+    CompileError(format!("{BACK_RELATION} ({name:?})"))
+}
+
+/// The error for a name that `collection` has no usable field for.
+fn unusable_field(collection: &Collection, name: &str, message: String) -> CompileError {
+    if back_relation_parts(name).is_some() && collection.field(name).is_none() {
+        return back_relation(name);
+    }
+    CompileError(message)
+}
+
 /// What an exact number is compared with in place of a text that isn't a number: no
 /// comparison with it is true (and `!=` is).
 const NO_NUMBER: &str = "(NULL::numeric)";
@@ -503,6 +532,10 @@ impl Val {
 /// function, which names the time once.
 const STRFTIME_FAST_SQL: usize = 64 * 1024;
 
+/// How the rows of `strftime()` over many values start, so that they are still known as times
+/// once they are part of other SQL.
+const TIMES: &str = "SELECT /* times */ ";
+
 struct Compiler<'a, 'p> {
     scope: &'a Scope<'a>,
     params: &'p mut Params,
@@ -539,6 +572,11 @@ struct Compiler<'a, 'p> {
     lookup_points: Vec<(String, String)>,
     /// What else is read from `@collection` lookups and their relations.
     lookup_reads: Vec<String>,
+    /// The results of `strftime()`, empty for what isn't a time: nothing is ordered against
+    /// such a result, and `~` and `!~` don't match it.
+    times: Vec<String>,
+    /// Those results as they are ordered and matched: NULL without a time.
+    no_times: Vec<String>,
     /// The lengths of texts read from `@collection` lookups, 0 where there is no row.
     lookup_text_lengths: Vec<String>,
     /// The date values that are compared without the case of an empty one: of fields filled
@@ -567,6 +605,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
             lookup_lengths: Vec::new(),
             lookup_points: Vec::new(),
             lookup_reads: Vec::new(),
+            times: Vec::new(),
+            no_times: Vec::new(),
             lookup_text_lengths: Vec::new(),
             filled_dates: Vec::new(),
             asked_dates: Vec::new(),
@@ -1259,6 +1299,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 if self.filled_dates.contains(rows) {
                     self.filled_dates.push(sql.clone());
                 }
+                if rows.starts_with(TIMES) {
+                    self.times.push(sql.clone());
+                }
                 // (`there` tells the placeholder from a related record's empty value)
                 self.presence.push((sql.clone(), format!("{alias}.there")));
                 let from = format!(
@@ -1418,6 +1461,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
         }
         let equality = matches!(op, Op::Eq | Op::Neq);
         let previous = self.reading == Reading::Previous;
+        let (left, right) = match equality {
+            true => (left, right),
+            false => (self.no_time(left), self.no_time(right)),
+        };
 
         // an empty value the request gives is no bound, level or limit: nothing is ordered
         // against it (where holding protects, it is ordered as any empty text)
@@ -1596,6 +1643,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
             return None;
         }
         let mut parts = vec![empty];
+        // no time at all is not an empty date, and is below nothing
+        if let Val::Scalar { sql, .. } = lesser
+            && self.no_times.contains(sql)
+        {
+            parts.push(format!("{sql} IS NOT NULL"));
+        }
         if !or_equal || greater_of_request {
             let empty = self.is_empty(greater);
             if empty != "FALSE" {
@@ -1627,9 +1680,29 @@ impl<'a, 'p> Compiler<'a, 'p> {
         val
     }
 
+    /// A `strftime()` result without a time as NULL, which is neither ordered nor matched.
+    fn no_time(&mut self, val: Val) -> Val {
+        if !matches!(&val, Val::Scalar { sql, .. } if self.times.contains(sql)) {
+            return val;
+        }
+        let there = self.there(&val);
+        let Val::Scalar { sql, ty, .. } = val else {
+            unreachable!("a scalar");
+        };
+        let sql = format!("NULLIF({sql}, '')");
+        self.no_times.push(sql.clone());
+        let val = Val::Scalar {
+            sql,
+            ty,
+            nullable: true,
+        };
+        self.read_from(val, there)
+    }
+
     /// `~` and `!~`. Neither matches a NULL: a related record or JSON key that isn't there.
     fn like(&mut self, left: Val, op: Op, right: Val) -> Result<String, CompileError> {
         let previous = self.reading == Reading::Previous;
+        let (left, right) = (self.no_time(left), self.no_time(right));
         let left = self.as_text(left)?;
         let pattern = match right {
             Val::Null if previous => self.params.push("%"),
@@ -1954,6 +2027,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 _ => slow,
             }
         };
+        // (a check constraint, and a rule as old releases read it, take no time as the empty
+        // text)
+        let as_times = !matches!(self.reading, Reading::Check | Reading::Previous);
+        let select = if as_times { TIMES } else { "SELECT " };
         // (of a record that may not be there, neither is what is made of it)
         let mut there = None;
         let (sql, ty) = match args.get(1) {
@@ -1987,7 +2064,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 } => {
                     let v = call(self, "__s.v", ty);
                     return Ok(Val::Set {
-                        rows: format!("SELECT {v} AS v FROM ({rows}) AS __s"),
+                        rows: format!("{select}{v} AS v FROM ({rows}) AS __s"),
                         ty: Ty::Text,
                         within: None,
                         bare: false,
@@ -1998,7 +2075,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     let v = call(self, "__s.v", Ty::Text);
                     return Ok(Val::Set {
                         rows: format!(
-                            "SELECT {v} AS v FROM jsonb_array_elements_text({source}) AS __s(v)"
+                            "{select}{v} AS v FROM jsonb_array_elements_text({source}) AS __s(v)"
                         ),
                         ty: Ty::Text,
                         within: None,
@@ -2011,7 +2088,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     let v = call(self, "__s.v", Ty::Text);
                     return Ok(Val::Set {
                         rows: format!(
-                            "SELECT {v} AS v FROM jsonb_array_elements_text(({json})::jsonb) AS __s(v)"
+                            "{select}{v} AS v FROM jsonb_array_elements_text(({json})::jsonb) AS __s(v)"
                         ),
                         ty: Ty::Text,
                         within: None,
@@ -2021,8 +2098,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
             },
         };
+        let result = call(self, &sql, ty);
+        if as_times {
+            self.times.push(result.clone());
+        }
         let val = Val::Scalar {
-            sql: call(self, &sql, ty),
+            sql: result,
             ty: Ty::Text,
             nullable: false,
         };
@@ -2257,7 +2338,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
         let field = match collection.field(name) {
             Some(f) if !f.is_secret() && (!f.hidden || self.scope.allow_hidden) => f,
-            _ => return fail(format!("unknown field {name:?}")),
+            _ => {
+                let message = format!("unknown field {name:?}");
+                return Err(unusable_field(collection, name, message));
+            }
         };
         let column = format!("{base_alias}.{}", quote_ident(&field.name));
         let column = self.visible_column(collection, base_alias, field, column);
@@ -2479,7 +2563,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
             let last = i == rest.len() - 1;
             let field = match collection.field(part) {
                 Some(f) if !f.is_secret() && (!f.hidden || self.scope.allow_hidden) => f.clone(),
-                _ => return fail(format!("unknown field {part:?} in {:?}", collection.name)),
+                _ => {
+                    let message = format!("unknown field {part:?} in {:?}", collection.name);
+                    return Err(unusable_field(&collection, part, message));
+                }
             };
             let column = format!("{alias}.{}", quote_ident(&field.name));
             let column = self.visible_column(&collection, &alias, &field, column);
@@ -2677,6 +2764,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let val = match (section, key) {
             ("method", None) => Val::Lit(Lit::Text(req.method.clone())),
             ("context", None) => Val::Lit(Lit::Text(req.context.as_str().into())),
+            // (never read as a missing field, which is empty: an empty value admits)
+            ("auth", Some(key)) if self.is_auth_back_relation(key) => {
+                return Err(back_relation(key.split('.').next().unwrap_or_default()));
+            }
             ("auth", Some(key)) if key.contains('.') => return self.auth_path(key, modifier),
             ("auth", Some(key)) => {
                 match &req.auth {
@@ -2712,9 +2803,17 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 match modifier {
                     Some("isset") => return Ok(Val::Lit(Lit::Bool(value.is_some()))),
                     Some("length") => {
+                        // an empty text is neither nothing nor something: no comparison with
+                        // its length holds, so that `:length > 0` doesn't take it for a value
+                        // and `:length = 0` doesn't take it as not sent
+                        if self.reading != Reading::Previous
+                            && matches!(value, Some(Value::String(s)) if s.is_empty())
+                        {
+                            self.unreadable = true;
+                            return Ok(Val::Null);
+                        }
                         let len = match value {
                             Some(Value::Array(items)) => items.len(),
-                            Some(Value::String(s)) if !s.is_empty() => 1,
                             Some(Value::Null) | None => 0,
                             Some(_) => 1,
                         };
@@ -2739,6 +2838,58 @@ impl<'a, 'p> Compiler<'a, 'p> {
         self.apply_modifier(val, modifier)
     }
 
+    /// Whether an `@request.auth` path starts with a back-relation: a name written as one that
+    /// leads back to the caller's collection, or that no auth collection has a field for.
+    fn is_auth_back_relation(&self, key: &str) -> bool {
+        let name = key.split('.').next().unwrap_or_default();
+        let Some((source, via)) = back_relation_parts(name) else {
+            return false;
+        };
+        let registry = self.scope.request.registry.as_deref();
+        if let Some(auth) = &self.scope.request.auth {
+            let own = self.related_collection(&auth.collection_id);
+            if auth.values.contains_key(name) || own.is_some_and(|c| c.field(name).is_some()) {
+                return false;
+            }
+            if self.leads_back(source, via, &auth.collection_id) {
+                return true;
+            }
+        }
+        // the auth collections, the one whose rule this is as it is now
+        let own = self.scope.collection;
+        let others = registry.map(|r| r.all()).unwrap_or_default();
+        let auths = others
+            .iter()
+            .map(|c| c.as_ref())
+            .filter(|c| c.id != own.id)
+            .chain([own])
+            .filter(|c| c.is_auth());
+        // a rule being saved has no caller: it is refused if it would be for one of them
+        if self.scope.request.auth.is_none()
+            && self.reading == Reading::Saving
+            && auths
+                .clone()
+                .any(|c| c.field(name).is_none() && self.leads_back(source, via, &c.id))
+        {
+            return true;
+        }
+        !auths.into_iter().any(|c| c.field(name).is_some())
+    }
+
+    /// Whether `source.via` is a relation to the collection `target`.
+    fn leads_back(&self, source: &str, via: &str, target: &str) -> bool {
+        let own = self.scope.collection;
+        let source = if source == own.name {
+            Some(own)
+        } else {
+            let registry = self.scope.request.registry.as_deref();
+            registry.and_then(|r| r.get(source)).map(|c| c.as_ref())
+        };
+        source
+            .and_then(|c| c.field(via))
+            .is_some_and(|f| matches!(&f.kind, FieldKind::Relation(o) if o.collection_id == target))
+    }
+
     /// `@request.auth.relation.field[...]` (and `@request.auth.json.key`): the caller's
     /// relation values, joined like a record's relation path. A guest, or a caller whose
     /// collection doesn't have the field, gets null. Without a caller (a rule being saved),
@@ -2752,19 +2903,25 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 .filter(|f| !f.is_secret() && (!f.hidden || allow_hidden))
                 .cloned()
         };
-        let Some(auth) = self.scope.request.auth.clone() else {
-            let registry = self.scope.request.registry.clone();
-            let checked = self.params.0.len();
-            for c in registry
-                .iter()
-                .flat_map(|r| r.all().iter())
-                .filter(|c| c.is_auth())
+        // the path is checked against every auth collection that has the field: all of it
+        // when there is no caller, and for back-relations whoever the caller is
+        let auth = self.scope.request.auth.clone();
+        let registry = self.scope.request.registry.clone();
+        let checked = self.params.0.len();
+        for c in registry
+            .iter()
+            .flat_map(|r| r.all().iter())
+            .filter(|c| c.is_auth())
+        {
+            if let Some(field) = usable(c)
+                && let Err(err) = self.auth_field_path(&field, None, &rest, modifier)
+                && (auth.is_none() || err.is_back_relation())
             {
-                if let Some(field) = usable(c) {
-                    self.auth_field_path(&field, None, &rest, modifier)?;
-                }
+                return Err(err);
             }
-            self.params.0.truncate(checked);
+        }
+        self.params.0.truncate(checked);
+        let Some(auth) = auth else {
             return Ok(Val::Null);
         };
         let field = self
@@ -2811,15 +2968,20 @@ impl<'a, 'p> Compiler<'a, 'p> {
         // as the write stores it (a value the field refuses fails the write anyway)
         let stored = sent.and_then(|v| values::normalize(&field, v).ok());
         let checked = self.params.0.len();
-        let val = match modifier {
-            Some(m) => fail(format!(
+        let mut val = self.auth_field_path(&field, stored.as_ref(), &rest, None);
+        if let Some(m) = modifier
+            && !val.as_ref().is_err_and(CompileError::is_back_relation)
+        {
+            val = fail(format!(
                 "the :{m} modifier can't be used on @request.body.{key}"
-            )),
-            None => self.auth_field_path(&field, stored.as_ref(), &rest, None),
-        };
+            ));
+        }
         let val = match val {
             Ok(val) => val,
-            Err(err) if self.reading == Reading::Saving => return Err(err),
+            // (a back-relation refuses the request, as anywhere else)
+            Err(err) if self.reading == Reading::Saving || err.is_back_relation() => {
+                return Err(err);
+            }
             Err(_) => {
                 self.params.0.truncate(checked);
                 self.unreadable = true;

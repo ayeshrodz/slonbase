@@ -9,7 +9,8 @@ A `geoPoint` field holds `{ "lon": …, "lat": … }`, filtered with `geoDistanc
 
 - `sort=@nearest(loc,[23.32,42.69])` lists the closest to a place (longitude, latitude) first,
   and last the records without a point (an empty one is `{"lon": 0, "lat": 0}`). With slonbase's
-  JavaScript SDK: `sb.collection("places").nearest("loc", { lon: 23.32, lat: 42.69 })`.
+  JavaScript SDK: `sb.collection("places").nearest("loc", { lon: 23.32, lat: 42.69 })`; with the
+  Python one: `sb.collection("places").nearest("loc", {"lon": 23.32, "lat": 42.69})`.
 - A GiST index of the field, `CREATE INDEX i ON places USING gist (loc)`, narrows filters such
   as `geoDistance(loc.lon, loc.lat, 23.32, 42.69) < 25` to a box around the place before
   measuring. It serves a `<` or `<=` (or the same written the other way round) with the place
@@ -34,7 +35,8 @@ geometry collections aren't accepted.
 - `CREATE INDEX i ON zones USING gist (area)` serves all four.
 
 The GeoJSON is a string in the filter; with the SDKs,
-`sb.filter('geoIntersects(area, {:g}) = true', { g: JSON.stringify(geometry) })`. Edges follow
+`sb.filter('geoIntersects(area, {:g}) = true', { g: JSON.stringify(geometry) })` (in Python,
+`g=geometry`, with a `dict`). Edges follow
 the shortest way over the globe, so a long edge of an area doesn't follow a parallel.
 
 ## Vector fields
@@ -53,11 +55,12 @@ and return a list of numbers, or `null`.
 
 - `vectorDistance(embedding, "[0.1,0.2,…]")` in filters and rules is the distance from a vector:
   `filter=vectorDistance(embedding, "[…]") < 0.4`. With the SDKs,
-  `sb.filter('vectorDistance(embedding, {:v}) < 0.4', { v: JSON.stringify(vector) })`.
+  `sb.filter('vectorDistance(embedding, {:v}) < 0.4', { v: JSON.stringify(vector) })` (in Python,
+  `v=vector`, with a list).
 - `sort=@nearest(embedding,[0.1,0.2,…])` lists the closest first (`-@nearest(…)`, the
   farthest), records without a vector last. Records at the same distance are in no particular
   order. A long vector makes a long URL: check your proxy's limit. With slonbase's JavaScript
-  SDK: `sb.collection("docs").nearest("embedding", vector)`.
+  SDK, and with the Python one: `sb.collection("docs").nearest("embedding", vector)`.
 - An index makes `@nearest` fast on many records:
   `CREATE INDEX i ON docs USING hnsw (embedding)` (or `ivfflat`); the operator class follows the
   metric. Such indexes are approximate, and leave out records without a vector. slonbase turns
@@ -181,7 +184,7 @@ on every read (`CREATE MATERIALIZED VIEW`), for reports that are slow to compute
 
 ### POST /api/collections/{collection}/refresh
 
-Runs the view's query again. Superusers. In slonbase's JavaScript SDK:
+Runs the view's query again. Superusers. In slonbase's JavaScript and Python SDKs:
 `sb.collection("totals").refresh()`.
 
 ## Bulk import
@@ -219,4 +222,6 @@ the lowest `row` are listed.
 
 Loads the request's CSV or NDJSON body, as described above. Superusers. In slonbase's JavaScript
 SDK: `sb.collection("posts").importRecords(data, { format: "csv", atomic: true })`; `data` can
-also be a list of objects, without `format`.
+also be a list of objects, without `format`. In the Python SDK:
+`sb.collection("posts").import_records(data, format="csv", atomic=True)`, where `data` is a text,
+bytes, a `Path`, an open file or records (without `format`).

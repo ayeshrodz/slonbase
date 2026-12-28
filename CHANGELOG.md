@@ -8,6 +8,149 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Added
+
+- **A realtime stream can be resumed** (#563): subscribe with `lastEventId` and each event's `id`
+  is a position, which a new connection hands back to get the events it missed, from the last five
+  minutes. Without it nothing changes. See
+  [resuming a stream](docs/api/realtime.md#resuming-a-stream).
+
+## [2.8.5] - 2026-12-28
+
+**Security fixes for sign-in, API rules and database passwords, and a steadier dashboard.** The
+Logs page and cascaded deletes read less, and stored backups are synced to disk. Read the Upgrading
+and Security sections first: some sign-ins and rules behave differently.
+
+<!-- site-highlights
+OAuth2: An email from a provider is used only when known to be verified. Box, Facebook, Linear, VK and Yandex no longer give one.
+Rules: A rule naming a back-relation is refused, and one saved before has to be changed.
+Sign-ins: Password hashing has one limit, so a burst of sign-ins leaves CPU time for other requests.
+Dashboard: A slow page offers to try again instead of loading forever, and the Logs page reads less.
+Before upgrading: Check rules with back-relations, strftime() or :length, OAuth2 sign-ups that require an email, and database logs that may hold passwords.
+-->
+
+### Upgrading
+
+- **Rules with a back-relation.** A rule with a name such as `@request.auth.comments_via_user.id`
+  can't be saved any more, and one saved before must be changed: until then, what it governs
+  fails for all but superusers (an `authRule` stops that collection's sign-ins and token
+  refreshes, a `manageRule` lets nobody manage, a realtime topic is left to superusers). A second
+  factor's rule (`mfa.rule`) with one asks everyone for the second factor; if a superuser has
+  none to use, `slonbase superuser otp <email>` prints a one-time password (with one-time
+  passwords on for `_superusers`), and a migration can turn MFA off. Such rules are listed in the
+  log at startup and under the warnings in the dashboard; `@collection` looks the records up
+  instead.
+- **`strftime()` without a time.** Rows with an empty or invalid time no longer match `<`, `<=`,
+  `>`, `>=`, `~` or `!~` on its result (an empty date is still below it). To keep the rows with an
+  empty date, put the comparison in parentheses with that case: `(strftime('%Y', due) < "2000" ||
+  due = "")`.
+- **`@request.body.x:length`.** An empty value of a single-value field that holds text, a date, a
+  choice, a relation, a file or a password satisfies no comparison with it. To forbid sending a
+  field, use `@request.body.x:isset = false`; to require a value, `:length > 0` or `!= ""`. The
+  same holds for an empty text sent under a name that isn't a field.
+- **Sign-ins on a busy server.** A request that waits more than 5 seconds for its turn to hash or
+  check a password is answered `503` with `Retry-After`, and counts neither against the sign-in
+  lockout nor against a one-time password's attempts. `request-otp` answers so too when too many
+  codes wait, and hooks can get the error from `validatePassword` or from `$app.save` of a
+  password. Clients that sign users in should treat it as "try again".
+- **OAuth2 emails.** Box, Facebook, Linear, VK and Yandex no longer give the account's email, and
+  Notion and GitLab only a verified one. Accounts already linked keep signing in. A first sign-in
+  without an email has to send one in `createData` where `email` is required. To link an existing
+  account, verify it, sign in to it, then sign in with the provider. To check links made before,
+  look through `_externalAuths` for Box, Facebook, GitHub, GitLab, Linear, Notion, VK and Yandex.
+- **GitHub sign-in** needs access to the account's email list for any email: give a GitHub App
+  the "Email addresses" account permission, and include `user:email` if your app passes its own
+  `scopes`. If GitHub fails to answer that request, for example because of a rate limit, the
+  sign-in fails, for linked accounts too.
+- **Projects with their own role.** A server that only accepts passwords in clear text (Neon, or
+  one with the `credcheck` extension's default settings) now refuses to create one; existing ones
+  are not affected. The install script stops on such a `credcheck` server and says what to do.
+- **Database passwords in old logs.** PostgreSQL logs written before this release can hold the
+  password of a project's own role, of the role the install script made, or of a role made with the
+  `CREATE ROLE ... PASSWORD` statement the guides gave (the SQL console's login included). If your
+  logs record such statements, change those passwords with psql's `\password`, and give slonbase the
+  new one. For a project's own role, slonbase keeps the password in the main database: with
+  statement logging off and psql's history off (`\set HISTFILE /dev/null`), run `UPDATE
+  _slonbase.projects SET role_password = '<new password>' WHERE name = '<project>';` there too (with
+  an encryption key, it is encrypted at the next start), then restart every slonbase instance.
+
+### Security
+
+- **A rule that uses a back-relation is refused.** Rules and filters don't support them; one that
+  names one, also through `@request.auth`, is now refused rather than evaluated.
+- **An empty text has no `@request.body.x:length`.** It counted 1, so `:length > 0` accepted an
+  empty value. `false` and `0` are values and still count 1.
+- **Nothing is ordered against `strftime()` of what isn't a time**, and `~` and `!~` don't match it.
+  It was an empty text, so `strftime('%Y', due) < "2000"` held for an empty date. `= ""` still
+  matches it, and an empty date is still below it.
+- **An OAuth2 email is used only when it is known to be verified.** It links a sign-in to an
+  existing account. GitLab's needs `confirmed_at`, Notion's `email_verified`, and GitHub's is read
+  from the account's verified email list.
+- **Password hashing has one limit**: at most one bcrypt or Argon2id hash per CPU (32 at most) at a
+  time, one-time passwords included, so that sign-ins leave CPU time for other requests. A turn more
+  is kept for superusers' sign-ins, and `$app.save` of a password shares the API writes' limit on
+  database connections.
+- **The statement that creates a database role no longer holds its password.** A project's own
+  role and the install script's role get the SCRAM-SHA-256 verifier, and the installation guide
+  uses psql's `\password`. slonbase still saves a project role's password in the main database;
+  set an encryption key, so that only the encrypted value is sent
+  (see [projects](docs/projects.md)).
+
+### Added
+
+- **Guides for the JavaScript and Python SDKs** (JavaScript 0.4.0, Python 0.3.0), and Python
+  examples beside the JavaScript ones in the API reference.
+
+### Fixed
+
+- A stored backup is synced to disk before it is listed, so a power loss right after can't leave
+  it empty or cut short (#579).
+- On S3, a server or proxy that ignores the `Range` header no longer makes a partial download carry
+  the whole file: the part asked for is cut out of it (#580).
+- The Logs page no longer sorts the whole log to show its newest entries (#575).
+- Open tabs share the status figures read from the log, which are kept for 10 seconds, instead of
+  each reading a day of entries; the Overview and the status bar send one request (#577).
+  `GET /api/system/status?fresh=true` reads them anew, as the Health page's Refresh does.
+- Deleting a record that others refer to reads each referring table once less, unless the
+  table's collection has a create or update execute hook (#576).
+- The dashboard no longer shows a loading placeholder forever: a read is given up after a minute,
+  and the Overview, the record editor and its history, the settings and the relation picker offer
+  **Try again** (#578).
+- A list's thumbnails are asked for two at a time and wait while a record is open, so that the
+  record isn't held up behind them. SVG, AVIF and BMP files show a file icon in lists instead of
+  being sent whole.
+
+## [2.8.4] - 2026-12-26
+
+**A security fix for quoted filter texts, lists asked for in a request body, and new docs.** The
+log also pages by cursor, a `429` says when to try again, and record ids and API keys are checked
+more strictly. Read the Upgrading and Security sections first: several changes affect how existing
+values are read.
+
+<!-- site-highlights
+Filters: A backslash in a quoted text is now an escape, as in PocketBase. If you quote values yourself, escape backslashes too.
+Lists: Long filters and vectors can be sent in a request body, and the log pages by cursor.
+Refusals: A 429 says when to try again, and a new API key with a misspelled limit is refused.
+Docs: A full API reference, a web app guide, diagrams and screenshots, in the look of the website.
+Before upgrading: Check saved filters that hold backslashes, custom id patterns and tcp_user_timeout.
+-->
+
+### Upgrading
+
+- Escape backslashes in filter values you quote yourself, and check saved rules, view filters,
+  check constraints, job and automation filters and realtime topic rules that hold one (see
+  Security). A few stored filters no longer parse.
+- Multiply a `tcp_user_timeout` set in the database URL by 1000: it is now read in milliseconds.
+- Code that expands a back-relation over a unique relation field now reads a record, not a list
+  (#556).
+- Check custom `id` patterns: new ids with characters such as `/`, or Windows' device names, are
+  refused, and an `autogeneratePattern` that makes such ids has to be changed (#552).
+- Scripts that make API keys are refused if they send a field or role that doesn't exist (#560).
+- A hook file or extension with a route at `/api/collections/{collection}/query` or
+  `.../aggregate` keeps it, and that list can't be asked for in a body there. A route that only
+  reached those paths through a parameter or wildcard may no longer receive them: see Added
+  (#562).
+
 ### Security
 
 - **A backslash in a quoted filter text is an escape, as in PocketBase.** Before, only a
@@ -22,15 +165,26 @@ changes, listed in its **Upgrading** section.
   - Stored filters that hold `\\`, `\n`, `\t`, `\r`, or a backslash before the other kind of quote
     now read as they do in PocketBase: check saved rules, view filters, check constraints, job
     and automation filters and realtime topic rules.
+  - A few stored filters no longer parse, such as a quote after two backslashes (`"a\\"b"`):
+    a collection with such a rule answers `500` to those the rule applies to until it is
+    rewritten.
 - **A `~` pattern with `%` that ends in a backslash** no longer answers 500: the backslash is
   matched as it is.
 
 ### Added
 
-- **A realtime stream can be resumed** (#563): subscribe with `lastEventId` and each event's `id`
-  is a position, which a new connection hands back to get the events it missed, from the last five
-  minutes. Without it nothing changes. See
-  [resuming a stream](docs/api/realtime.md#resuming-a-stream).
+- **Lists can be asked for in a request body** (#562): `POST /api/collections/{collection}/query`,
+  and `POST` to `.../aggregate`, take the parameters of the `GET` as JSON, up to 1 MB. For long
+  filters and vectors, and values that shouldn't be in an access log. Roles, rules, hooks and
+  rate limits treat it as the `GET`. A hook file or extension that already has a route at one of
+  these paths keeps it, and that list can't be asked for in a body there. A route that only
+  reached them through a parameter or wildcard no longer receives requests of any method to
+  `.../query`, or `POST`s to `.../aggregate`.
+- **`GET /api/logs` pages by `cursor`**, as record lists do, so reading the log page by page
+  gets each entry once (#564).
+- **A `429` says when to try again**, in `Retry-After` (seconds): rate limit rules, locked-out
+  sign-ins and templates sent over their limit. Pages of another origin can read the header, of
+  the maintenance answer too (#561).
 - **A web app guide**, a complete task app with sign-in, API rules, protected files and live
   updates.
 - **Diagrams and dashboard screenshots** in the guides and the API reference, in the reader's theme.
@@ -62,15 +216,22 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **A project being restarted, or picked up from another instance, could start while the server
+  was stopping.** A stop now ends such starts and lets no new one begin.
+- **A new API key with a misspelled limit is refused** (#560). `POST /api/team/keys` ignored a
+  field it didn't know, such as `expires` for `expiresDays`, and made the key without the limit.
+  It now answers `400` for any other field and for a role that doesn't exist. Check keys you made
+  with your own requests: the dashboard shows each key's expiry and addresses. The dashboard no
+  longer takes an emptied "Expires after (days)" for never.
 - **Record ids PocketBase refuses are refused** (#552). With an id pattern of its own, a
   collection took ids with characters such as `/`, which put one record's files inside another's
   folder: deleting record `a` also deleted the files of record `a/b`. As in PocketBase, those
-  characters and Windows' device names are now refused when a record is created, from any source,
-  and so is an `autogeneratePattern` that would make them. A collection already saved with such a
-  pattern can't create records without an `id`, or be changed, until the pattern is fixed: check
-  custom `id` patterns before upgrading. Ids already stored stay as they are: if files were
-  uploaded to records with `/` in their ids, don't delete the record named by the part before the
-  `/` without copying them first.
+  characters and Windows' device names are now refused when a record is created
+  (`import-pocketbase` keeps the ids it finds), and so is an `autogeneratePattern` that would
+  make them. A collection already saved with such a pattern can't create records without an
+  `id`, or be changed, until the pattern is fixed: check custom `id` patterns before upgrading.
+  Ids already stored stay as they are: if files were uploaded to records with `/` in their ids,
+  don't delete the record named by the part before the `/` without copying them first.
 
 ## [2.8.3] - 2026-12-24
 
@@ -3870,7 +4031,9 @@ The first release: a PocketBase-compatible backend on PostgreSQL.
   PocketBase 0.40.5 in CI.
 - Benchmarks against PocketBase are in [bench/README.md](https://github.com/ayeshrodz/slonbase/blob/main/bench/README.md).
 
-[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.8.3...HEAD
+[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.8.5...HEAD
+[2.8.5]: https://github.com/ayeshrodz/slonbase/compare/v2.8.4...v2.8.5
+[2.8.4]: https://github.com/ayeshrodz/slonbase/compare/v2.8.3...v2.8.4
 [2.8.3]: https://github.com/ayeshrodz/slonbase/compare/v2.8.2...v2.8.3
 [2.8.2]: https://github.com/ayeshrodz/slonbase/compare/v2.8.1...v2.8.2
 [2.8.1]: https://github.com/ayeshrodz/slonbase/compare/v2.8.0...v2.8.1

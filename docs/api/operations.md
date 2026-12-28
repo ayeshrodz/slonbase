@@ -1,11 +1,15 @@
+<!-- as: superuser -->
+
 # Settings and operations
 
 What a team does to run an installation. These endpoints are for superusers and API keys, within
 their [role](#roles). Backups and logs follow PocketBase's API; see the dashboard or
-PocketBase's SDK methods `sb.backups` and `sb.logs`, which slonbase's SDK has too.
+PocketBase's SDK methods `sb.backups` and `sb.logs`, which slonbase's SDKs have too.
 
 For slonbase's own services, its JavaScript SDK has a second import, so that apps in a browser
-don't load it:
+don't load it. The Python SDK has them in `sb.admin`:
+
+<!-- tabs -->
 
 ```js
 import { admin } from "slonbase/admin";
@@ -15,9 +19,17 @@ const status = await ops.system.getStatus();
 const { items } = await ops.jobs.getRuns({ limit: 10 });
 ```
 
+```py
+# sb signed in as a superuser, or with an API key, within its role
+status = sb.admin.system.get_status()
+runs = sb.admin.jobs.get_runs(limit=10)["items"]
+```
+
+<!-- /tabs -->
+
 It has `ops.team`, `ops.automations`, `ops.jobs`, `ops.templates`, `ops.branding`,
-`ops.extensions`, `ops.system` and `ops.projects`. Making and deleting API keys (`ops.team`) takes a
-signed-in superuser: an API key can't do it.
+`ops.extensions`, `ops.system` and `ops.projects`, and so has `sb.admin` in Python. Making and deleting API
+keys (`ops.team`) takes a signed-in superuser: an API key can't do it.
 
 ## Roles
 
@@ -133,7 +145,7 @@ Changes a superuser's role. Body: `role`, one of `owner`, `admin`, `developer`, 
 
 ### POST /api/team/keys
 
-Makes an API key. Body: `name`, `role` (default `viewer`, never above your own), `expiresDays` (`0`: never) and `allowedIPs` (addresses or CIDR ranges). The key is in this answer only. Admins and owners, signed in: an API key can't make or revoke keys.
+Makes an API key. Body: `name`, `role` (default `viewer`, never above your own), `expiresDays` (`0`: never) and `allowedIPs` (addresses or CIDR ranges). Any other field, or a role that doesn't exist, is refused (`400`), so that a misspelled limit can't be left out. The key is in this answer only. Admins and owners, signed in: an API key can't make or revoke keys.
 
 ### DELETE /api/team/keys/{id}
 
@@ -282,7 +294,7 @@ Whether the server is up: `200` with `{code, message, data}`, and `503` while it
 
 ### GET /api/system/status
 
-The installation's status and checks, for the dashboard's Health page (superusers); `logs` has the requests, errors and warnings of the last 24 hours (`requests24h`, and `requestsPerHour`: 24 counts, oldest first), and `logging` says what the figures leave out: `enabled`, `partial` (why they count less than every request, in words) and `dropped` (log entries this instance could not write); see [what the dashboard's figures count](../configuration.md#what-the-dashboards-figures-count). `instances` lists every instance seen in the last ten minutes with `id`, `host`, `version`, `uptimeSeconds`, `memoryBytes`, `pool` (`inUse`, `max`), `realtimeClients`, `sync` (`ok`, `broken` or `unknown`: whether changes from the other instances reach it), `ageSeconds`, `live` (reported in the last minute) and `current` (the one that answered); `checks` are the Health page's checks. slonbase only.
+The installation's status and checks, for the dashboard's Health page (superusers); `logs` has the requests, errors and warnings of the last 24 hours (`requests24h`, and `requestsPerHour`: 24 counts, oldest first), which are read from the log at most every 10 seconds unless `?fresh=true` asks for them anew; `logging` says what the figures leave out: `enabled`, `partial` (why they count less than every request, in words) and `dropped` (log entries this instance could not write); see [what the dashboard's figures count](../configuration.md#what-the-dashboards-figures-count). `instances` lists every instance seen in the last ten minutes with `id`, `host`, `version`, `uptimeSeconds`, `memoryBytes`, `pool` (`inUse`, `max`), `realtimeClients`, `sync` (`ok`, `broken` or `unknown`: whether changes from the other instances reach it), `ageSeconds`, `live` (reported in the last minute) and `current` (the one that answered); `checks` are the Health page's checks. slonbase only.
 
 ### GET /api/collections/meta/counts
 
@@ -367,7 +379,10 @@ The request log, for superusers: `sb.logs` in the SDK.
 
 ### GET /api/logs
 
-A list, with `page`, `perPage`, `filter` and `sort`.
+A list, with `page`, `perPage`, `filter`, `sort` and `skipTotal`. New entries arrive all the
+time and push older ones to later pages, so a program that reads the whole log should page by
+`cursor`, as with [record lists](records.md#cursor-pages): an empty one for the first page, then
+each answer's `cursor` until it is `""`. A cursor is slonbase only.
 
 ### GET /api/logs/{id}
 

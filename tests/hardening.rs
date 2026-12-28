@@ -412,6 +412,16 @@ async fn rate_limit_tester() {
     // a HEAD meets the rules of its GET
     let res = explain("HEAD", "/api/collections/_superusers/records", "@guest").await;
     assert_eq!(res["labels"][0], "_superusers:list", "{res}");
+    // a list asked for in a body has the list's rules, at that route's shape and no other
+    let res = explain("POST", "/api/collections/_superusers/query", "@guest").await;
+    assert_eq!(res["labels"][0], "_superusers:list", "{res}");
+    let res = explain(
+        "POST",
+        "/api/collections/_superusers/records/query",
+        "@guest",
+    )
+    .await;
+    assert!(!res["labels"].to_string().contains(":view"), "{res}");
     let (status, _) = admin(
         &app,
         &token,

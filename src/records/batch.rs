@@ -73,6 +73,10 @@ fn invalid(message: impl Into<String>) -> ApiError {
 
 /// The error of the request at `index`, in PocketBase's shape.
 fn failed_at(index: usize, error: ApiError) -> ApiError {
+    // a busy server is no fault of a request: the batch is answered as any request is
+    if error.status == StatusCode::SERVICE_UNAVAILABLE && error.retry_after.is_some() {
+        return error;
+    }
     let mut err = ApiError::bad_request("Batch transaction failed.");
     let response = json!({
         "status": error.status.as_u16(),
@@ -540,6 +544,10 @@ pub(super) async fn transact(
                 }
                 Ok(done)
             };
+            // the transaction is open while its passwords wait for their turns: they wait
+            // once between them, and give up before the batch's own time is up
+            let wait = timeout.map_or(crate::passwords::MAX_WAIT, |t| t * 2 / 3);
+            let run = crate::passwords::sharing_one_wait(wait, super::unit::within_write(run));
             match timeout {
                 None => run.await,
                 Some(timeout) => tokio::time::timeout(timeout, run)
@@ -853,6 +861,8 @@ async fn run_request(
             e.request.clone(),
             e.collection.clone(),
         );
+        // (the transaction's task writes: what holds for this one holds there)
+        let wait = crate::passwords::shared_wait();
         let record = tx
             .run(move |tx, effects| {
                 Box::pin(async move {
@@ -878,7 +888,8 @@ async fn run_request(
                             Action::Upsert => unreachable!("resolved above"),
                         }
                     };
-                    lend(&core, tx, &writes, write).await
+                    let write = super::unit::within_write(lend(&core, tx, &writes, write));
+                    crate::passwords::waiting_with(wait, write).await
                 })
             })
             .await?;

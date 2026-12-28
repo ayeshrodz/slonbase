@@ -21,6 +21,12 @@ const result = await sb.collection("posts").getList(1, 20, {
 });
 ```
 
+```py
+result = sb.collection("posts").get_list(
+    1, 20, filter='status = "live" && (views > 100 || author.name ~ "bob")'
+)
+```
+
 ```sh
 curl -G http://localhost:8090/api/collections/posts/records \
   -H "Authorization: $TOKEN" \
@@ -30,7 +36,7 @@ curl -G http://localhost:8090/api/collections/posts/records \
 <!-- /tabs -->
 
 **Put people's input through `sb.filter()`.** It quotes each value, so a search box can't
-rewrite your filter:
+rewrite your filter (for Python, see the [limit on backslashes](../sdks/python.md#records)):
 
 <!-- tabs -->
 
@@ -42,6 +48,19 @@ const filter = sb.filter("title ~ {:search} && created > {:since}", {
 });
 const result = await sb.collection("posts").getList(1, 20, { filter });
 console.log(result.totalItems); // 0: the text is only searched for
+```
+
+```py
+from datetime import datetime, timezone
+
+search = 'hello" || id != "'
+query = sb.filter(
+    "title ~ {:search} && created > {:since}",
+    search=search,
+    since=datetime(2026, 1, 1, tzinfo=timezone.utc),
+)
+result = sb.collection("posts").get_list(1, 20, filter=query)
+print(result.total_items)  # 0: the text is only searched for
 ```
 
 <!-- /tabs -->
@@ -79,7 +98,6 @@ tags.name ?~ "data"       // one of the related tags' names contains data
 | `title`, `views` | a field of the record |
 | `author.name` | a field of a related record, up to several relations deep |
 | `meta.color` | a key inside a JSON field |
-| `comments_via_post.text` | records of `comments` whose `post` points here |
 | `@request.auth.id` | the signed-in user: any field of their record; empty for a guest |
 | `@request.auth.team.owner`, `@request.auth.groups.name ?= "editors"` | relations from the signed-in user |
 | `@request.body.title` | what the request sends (in rules) |
@@ -87,6 +105,12 @@ tags.name ?~ "data"       // one of the related tags' names contains data
 | `@request.method` | `GET`, `POST`, ... |
 | `@request.context` | what the rule is checked for: `expand`, `realtime`, `protectedFile`, `batch`, `oauth2`, `otp`, `password`, else `default` |
 | `@collection.members.user` | another collection, to look something up |
+
+Back-relations (`comments_via_post`) work in `expand`, not in filters and rules: a filter that
+names one is an error, and a rule that does can't be saved. Look the records up with
+`@collection` instead: `@collection.comments.post ?= id` for the comments of this record, or
+`@collection.comments.user ?= @request.auth.id` for the signed-in user's (after
+`@request.auth.id != ""`, so that a guest matches nothing).
 
 ## Dates and times
 
@@ -114,6 +138,7 @@ An empty date counts as earlier than every date, hence the `due != ""`.
 | `title:lower = "hello"` | compare in lower case |
 | `tags:each ~ "a"` | every item of a list |
 | `@request.body.role:isset = false` | the request doesn't send `role` (in rules) |
+| `@request.body.title:length > 0` | the request sends something for `title` (in rules): a list counts its items and any other value 1; no comparison holds for an empty text (use `:isset = false` to forbid sending a field) |
 | `geoDistance(loc.lon, loc.lat, 23.32, 42.69) < 25` | [distance](data.md#places) in kilometers |
 | `fts('title,body', 'quick fox') = true` | [full-text search](fields.md#full-text-search) |
 | `jsonContains(meta, '{"tags":["new"]}') = true` | a JSON value holds another |
@@ -129,6 +154,10 @@ JSON keys work too, as do `@random` and, after `fts()`, `@rank`.
 
 ```js
 await sb.collection("posts").getList(1, 20, { sort: "-views,author.name" });
+```
+
+```py
+sb.collection("posts").get_list(1, 20, sort="-views,author.name")
 ```
 
 ```sh
@@ -148,6 +177,11 @@ A relation field holds ids. `expand` puts the records themselves into each resul
 ```js
 const post = await sb.collection("posts").getOne("post00000000001", { expand: "author" });
 console.log(post.expand.author.name); // "Ann"
+```
+
+```py
+post = sb.collection("posts").get_one("post00000000001", expand="author")
+print(post.expand.author.name)  # "Ann"
 ```
 
 ```sh
@@ -176,6 +210,12 @@ const list = await sb.collection("posts").getList(1, 20, {
   expand: "author",
   fields: "id,title,expand.author.name",
 });
+```
+
+```py
+page = sb.collection("posts").get_list(
+    1, 20, expand="author", fields="id,title,expand.author.name"
+)
 ```
 
 ```sh
@@ -241,7 +281,10 @@ Functions and lookups:
 - `@collection.name[:alias].field` to look at other collections, e.g.
   `@collection.members.post = id && @collection.members.user = @request.auth.id` (true when some
   row of `members` matches; each alias is a separate row, up to 6 per expression in an API rule, and
-  up to 2 in a filter a client sends);
+  up to 2 in a filter a client sends). This holds for `!=` too:
+  `@collection.bans.user != @request.auth.id` is true as soon as one ban names another user (and,
+  for a signed-in user, when there are no bans), so a banned user gets in once anyone else is
+  banned;
 - `geoDistance(lonA, latA, lonB, latB)` in kilometers, e.g.
   `geoDistance(loc.lon, loc.lat, 23.32, 42.69) < 25` (see [Places](data.md#places)). It is null when a
   coordinate is (the point of an empty relation, or of a row a view's outer join didn't find),
@@ -262,7 +305,9 @@ Functions and lookups:
   modifiers, e.g. `strftime('%Y-%m', created) = '2026-01'` or
   `strftime('%w', due, '+1 day') = '0'`. The time is a date, a field or a number (a Julian day,
   or Unix time with `'unixepoch'`), and the current time if left out. It returns `''` when the
-  time or a modifier isn't valid.
+  time or a modifier isn't valid: `= ""` matches that, nothing is ordered against it, and `~` and
+  `!~` don't match it (an empty date is still below it,
+  and check constraints take it as an empty text).
 
 A function's arguments are fields and values: a function can't be an argument of another
 function.

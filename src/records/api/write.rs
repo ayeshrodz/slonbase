@@ -1046,7 +1046,7 @@ async fn update_checked_inner(
                     .to_string();
                 if old.is_empty() {
                     errors.add("oldPassword", "validation_required", "Cannot be blank.");
-                } else if !values::verify_password(old, hash).await {
+                } else if !values::verify_password(old, hash).await? {
                     errors.add(
                         "oldPassword",
                         "validation_invalid_old_password",

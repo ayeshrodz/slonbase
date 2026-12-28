@@ -45,6 +45,17 @@ created the first superuser itself. If you finish the setup in the browser inste
 the folder stays until you run the script again after the wizard has finished, or remove it with
 `sudo rm -rf /var/lib/slonbase-install`.
 
+On a PostgreSQL server that was already there with the `credcheck` extension, which by default
+refuses hashed passwords, the script stops, because it doesn't send its role's password in clear
+text. Allow hashed passwords and run it again:
+
+```sh
+sudo -u postgres psql -c 'ALTER SYSTEM SET credcheck.encrypted_password_allowed = on' \
+                      -c 'SELECT pg_reload_conf()'
+```
+
+or make the role and database yourself, and give their URL in `SLONBASE_DATABASE_URL`.
+
 It asks for the email of the first superuser, then:
 
 1. adds the signed apt or dnf repository and installs the `slonbase` package, so that
@@ -134,9 +145,15 @@ In the file shown by `sudo -u postgres psql -tAc 'SHOW hba_file'`, change `ident
 
 ```sh
 PW=$(openssl rand -hex 24); echo "$PW"      # keep it: it goes into the connection URL
-sudo -u postgres psql -c "CREATE ROLE slonbase LOGIN PASSWORD '$PW'" \
+sudo -u postgres psql -c "CREATE ROLE slonbase LOGIN" \
                       -c "CREATE DATABASE slonbase OWNER slonbase"
+sudo -u postgres psql -c '\password slonbase'   # enter it twice
 ```
+
+`\password` hashes the password before sending it. Written into `CREATE ROLE ... PASSWORD`, it
+would reach the server as typed, and could end up in its log. A server with the `credcheck`
+extension refuses a hashed password ("password type is not a plain text") unless
+`credcheck.encrypted_password_allowed` is `on`.
 
 The role needs to create schemas and tables in its own database; owning the database is enough,
 and it does **not** need to be a PostgreSQL superuser. The connection URL is then
@@ -244,6 +261,8 @@ docker compose up -d
 docker compose logs slonbase | grep "setup?token"
 ```
 
+The first start takes a few seconds: if no link is printed yet, run the last line again.
+
 Compose publishes port 8090 on every network interface of the host. On a server that is open to
 the internet, publish it on the loopback address only (`"127.0.0.1:8090:8090"` under `ports:` in
 `compose.yaml`) and put a reverse proxy in front, or close the port in the firewall. Until the
@@ -253,7 +272,7 @@ Open the printed link (the token in it is required) to create the first superuse
 two volumes: `pgdata` (the database) and `slonbase_data` (`/data`: files, backups, hooks and the
 config file).
 
-`SLONBASE_VERSION` in `.env` pins a release (`2.8.3`); the default is `latest`. When the image
+`SLONBASE_VERSION` in `.env` pins a release (`2.8.5`); the default is `latest`. When the image
 can't be pulled, or with `docker compose up --build`, Compose builds it from a checkout of the
 repository (run it there).
 
@@ -266,7 +285,7 @@ and has a health check (`slonbase health`).
 ```sh
 docker run -d --name slonbase -p 8090:8090 -v slonbase_data:/data \
   -e SLONBASE_DATABASE_URL='postgres://user:pass@db.example.com:5432/app?sslmode=require' \
-  ghcr.io/ayeshrodz/slonbase:2.8.3
+  ghcr.io/ayeshrodz/slonbase:2.8.5
 docker logs slonbase 2>&1 | grep "setup?token"
 ```
 
@@ -276,8 +295,8 @@ Without `SLONBASE_DATABASE_URL` the setup wizard asks for the connection and sav
 ## Plain binary
 
 ```sh
-curl -LO https://github.com/ayeshrodz/slonbase/releases/download/v2.8.3/slonbase-2.8.3-linux-amd64.tar.gz
-tar xzf slonbase-2.8.3-linux-amd64.tar.gz
+curl -LO https://github.com/ayeshrodz/slonbase/releases/download/v2.8.5/slonbase-2.8.5-linux-amd64.tar.gz
+tar xzf slonbase-2.8.5-linux-amd64.tar.gz
 ./slonbase serve      # starts in setup mode and prints the setup link
 ```
 
@@ -299,10 +318,10 @@ brew install postgresql@16 && brew services start postgresql@16
 "$(brew --prefix postgresql@16)/bin/createdb" slonbase   # an empty database, owned by you
 ```
 
-Then download, check and start slonbase (`V` is the version, such as `2.8.3`):
+Then download, check and start slonbase (`V` is the version, such as `2.8.5`):
 
 ```sh
-V=2.8.3
+V=2.8.5
 curl -fsSLO https://github.com/ayeshrodz/slonbase/releases/download/v$V/slonbase-$V-macos-arm64.tar.gz
 curl -fsSLO https://github.com/ayeshrodz/slonbase/releases/download/v$V/SHA256SUMS
 grep "macos-arm64.tar.gz" SHA256SUMS | shasum -a 256 -c     # must say: OK
@@ -373,14 +392,17 @@ You need a PostgreSQL 15 or newer first, for example from
 for slonbase:
 
 ```sql
-CREATE ROLE slonbase LOGIN PASSWORD 'a-long-password';
+CREATE ROLE slonbase LOGIN;
 CREATE DATABASE slonbase OWNER slonbase;
+\password slonbase
 ```
 
-Then, in PowerShell, download, check and start slonbase (`$v` is the version, such as `2.8.3`):
+(With the `credcheck` extension, see the note on hashed passwords in the Linux step 2 above.)
+
+Then, in PowerShell, download, check and start slonbase (`$v` is the version, such as `2.8.5`):
 
 ```powershell
-$v = "2.8.3"
+$v = "2.8.5"
 $base = "https://github.com/ayeshrodz/slonbase/releases/download/v$v"
 Invoke-WebRequest "$base/slonbase-$v-windows-amd64.zip" -OutFile slonbase.zip
 Invoke-WebRequest "$base/SHA256SUMS" -OutFile SHA256SUMS
@@ -545,7 +567,7 @@ The apt and dnf repositories are signed with the key published at
 | You see | Usually |
 |---|---|
 | The wizard says it can't connect | The URL is wrong, or PostgreSQL isn't running (`sudo systemctl status postgresql`), or on a Red Hat system the localhost logins still use `ident` (step 1). Test the URL with `psql 'postgres://...'` first. |
-| `password authentication failed for user "slonbase"` | The password in the URL is not the role's. Reset it with `sudo -u postgres psql -c "ALTER ROLE slonbase PASSWORD 'new'"` and enter the new URL. |
+| `password authentication failed for user "slonbase"` | The password in the URL is not the role's. Reset it with `sudo -u postgres psql -c '\password slonbase'` and enter the new URL. |
 | `the database user lacks the CREATE privilege on this database` (or `permission denied for database` or `for schema`) | The role doesn't own the database: `sudo -u postgres psql -c 'ALTER DATABASE slonbase OWNER TO slonbase'`. |
 | `database "slonbase" does not exist` | Step 2 wasn't done, or the name in the URL differs. |
 | `address already in use` | Another program uses port 8090: change `SLONBASE_BIND` in `/etc/default/slonbase`. |
@@ -580,6 +602,30 @@ Downgrading after a migration isn't supported: restore the backup instead. Every
 for upgrades in place from the first release (0.1.0) and from the previous one: CI seeds the
 old release with data, starts the new build on it, and checks the data, files, settings, old
 passwords and tokens, rules, realtime and backups (`compat/upgrade/run.sh`).
+
+**To 2.8:** stop every instance before starting the new version, and read the notes of each release
+after yours in the [changelog](../CHANGELOG.md). These points need a look at your own installation:
+
+- **2.8.0:** PostgreSQL 15 or newer is required (above), and a statement ends after 30 seconds
+  unless `database.statement_timeout` says otherwise (migrations, schema changes, imports and
+  backups are exempt). Coming from a release before 2.7.5 (or 2.6.3 on 2.6), check rules that use
+  `@request.context` or `@request.body`, and clients that write hidden fields.
+- **2.8.2:** rules that compare with a missing or empty value match differently, and a JavaScript
+  hook on a change that doesn't call `e.next()` now stops the change (validate hooks excepted).
+- **2.8.3:** the first start remakes the indexes on email and date fields, which takes time on large
+  tables, and stops if two email addresses of a collection now count as one. Check rules that
+  compare dates or use `@collection`, OAuth2 providers on private networks, and cron schedules.
+  Admins can no longer change where mail and links go, or download backups; owners can. Check
+  JavaScript hooks and migrations, and `SLONBASE_*` switches set to `false`, which now override the
+  config file.
+- **2.8.4:** a backslash in a quoted filter text is an escape. Check stored rules and filters that
+  hold one, custom `id` patterns, and `tcp_user_timeout` in the database URL. Code that expands a
+  back-relation over a unique relation field now gets one record, not a list.
+- **2.8.5:** a rule with a back-relation is refused, and one saved before must be changed. Check
+  rules that use `strftime()` or `@request.body.x:length`, clients that sign users in (a busy
+  server answers `503`), and OAuth2 sign-ups where an email is required. GitHub sign-in needs
+  access to the account's email list. If your PostgreSQL logs may hold a role's password, change
+  it as the [changelog](../CHANGELOG.md) says.
 
 **To 2.7.1:** if several instances share one database, stop all of them before you start the new
 version: 2.7.1 adds one migration (it stores what each instance reports on Health), and rolling
@@ -630,8 +676,8 @@ spare server, say) rather than on the one people depend on, and back up first as
   [macOS](#macos) and [Windows](#windows) archives too (see the candidate's assets).
 
 Afterwards, `sudo apt upgrade` or `sudo dnf upgrade` moves an installation from the repositories
-on to the release when it comes out (the package's version, `2.8.3~rc.1`, sorts before
-`2.8.3`), and to a later candidate only if you install it the same way. Going back to the
+on to the release when it comes out (the package's version, `2.8.5~rc.1`, sorts before
+`2.8.5`), and to a later candidate only if you install it the same way. Going back to the
 previous release is the same as after any upgrade: restore the backup.
 
 ## Uninstalling

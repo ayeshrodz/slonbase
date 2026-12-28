@@ -59,8 +59,8 @@ async fn hash_password(password: String) -> Result<String> {
     crate::passwords::hash(password, BCRYPT_COST).await
 }
 
-async fn verify_password(password: String, hash: String) -> bool {
-    crate::passwords::verify(password, hash).await
+async fn verify_password(password: String, hash: String) -> Result<bool> {
+    Ok(crate::passwords::verify_superuser(password, hash).await?)
 }
 
 pub async fn count(pool: &Pool) -> Result<i64> {
@@ -150,7 +150,7 @@ pub async fn verify(pool: &Pool, email: &str, password: &str) -> Result<bool> {
         // compared against something, so failed logins take the same time either way
         None => (crate::passwords::dummy_hash(BCRYPT_COST), false),
     };
-    let valid = verify_password(password.to_string(), hash).await;
+    let valid = verify_password(password.to_string(), hash).await?;
     Ok(found && valid)
 }
 

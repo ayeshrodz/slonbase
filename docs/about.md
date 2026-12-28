@@ -3,7 +3,8 @@
 slonbase is an open-source backend platform on PostgreSQL. One Rust binary gives you a REST and
 realtime API, authentication with roles, file storage, JavaScript hooks and an admin dashboard
 that manages many projects, with every collection kept as a real PostgreSQL table. It is
-self-hosted, runs as several instances behind a load balancer (see [scaling](scaling.md)), and has its own [JavaScript SDK](https://github.com/slonbase/js-sdk).
+self-hosted, runs as several instances behind a load balancer (see [scaling](scaling.md)), and has its own
+[SDKs](sdks.md) for JavaScript and Python.
 
 ## What it is for
 
@@ -55,6 +56,11 @@ Georgiev; slonbase isn't affiliated with it.
 | Install | `curl -fsSL https://slonbase.com/install.sh \| sudo sh`, or Docker, or a binary |
 | Stability | Semantic Versioning; see [stability](stability.md) |
 | Website | <https://slonbase.com> |
+
+To place it next to what you know, see how it compares with
+[PocketBase](slonbase-and-pocketbase.md), [Supabase](slonbase-vs-supabase.md),
+[Firebase](slonbase-vs-firebase.md), [Appwrite](slonbase-vs-appwrite.md) and
+[PostgREST](slonbase-vs-postgrest.md).
 
 Next: the [features](features.md), the [quickstart](quickstart.md) and the
 [benchmarks](benchmarks.md).

@@ -59,9 +59,15 @@ pub fn manage_rule_sql(
         request,
         allow_hidden: true,
     };
-    to_sql(rule, &scope, params)
-        .map(Some)
-        .map_err(|e| ApiError::internal(anyhow::anyhow!("invalid stored manage rule: {e}")))
+    match to_sql(rule, &scope, params) {
+        Ok(sql) => Ok(Some(sql)),
+        // an earlier release saved it: nobody manages with it, and what doesn't need a
+        // manager goes on working (a stored warning names the rule)
+        Err(e) if e.is_back_relation() => Ok(Some("FALSE".into())),
+        Err(e) => Err(ApiError::internal(anyhow::anyhow!(
+            "invalid stored manage rule: {e}"
+        ))),
+    }
 }
 
 /// For auth collections, a boolean SQL expression telling whether the caller may see a

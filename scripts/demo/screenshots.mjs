@@ -1,6 +1,6 @@
 // Screenshots of the dashboard for README.md, the site and the docs (light and dark, 1440x900 at 2x):
 //   node screenshots.mjs http://127.0.0.1:8222 <out dir> [screen,screen]
-// Each is written as PNG and as WebP (smaller, for the site). CHROMIUM_PATH: a Chromium to use
+// Each is written as PNG and as WebP (smaller, for README.md and the site). CHROMIUM_PATH: a Chromium to use
 // instead of Playwright's own.
 import { createRequire } from "node:module";
 import fs from "node:fs";
@@ -61,7 +61,7 @@ for (const theme of ["light", "dark"]) {
 }
 await browser.close();
 
-// WebP copies for the site (the PNGs stay for README.md and the docs)
+// WebP copies for README.md and the site (the docs' Markdown links to the PNGs)
 const { execFileSync } = await import("node:child_process");
 // (every screen needs its copy: a missing one fails the run, after the others are made)
 const failed = [];

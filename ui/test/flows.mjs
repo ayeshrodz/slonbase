@@ -133,6 +133,24 @@ export async function flows({ browser, base, api, email, password, viewport, fai
     expect((await amount.inputValue()) === "0", `number inputs: an emptied input shows "${await amount.inputValue()}" once left, not the 0 it saves`);
   });
 
+  await open("an API key's expiry", async (page) => {
+    await signIn(page);
+    await visit(page, "/settings/users");
+    await page.getByRole("button", { name: "New key", exact: true }).click();
+    await page.getByLabel("Name").fill("nightly");
+    const days = page.getByLabel("Expires after (days)");
+    await days.fill("");
+    await page.getByRole("button", { name: "Create key" }).click();
+    await page.getByText("Must be between 0 (never) and 3650.").first().waitFor();
+    expect((await call("GET", "/api/team")).apiKeys.length === 0, "API key: an empty expiry made a key that never expires");
+    await days.fill("30");
+    await page.getByRole("button", { name: "Create key" }).click();
+    await page.getByText("Copy the key now").waitFor();
+    const [key] = (await call("GET", "/api/team")).apiKeys;
+    expect(Boolean(key.expires), "API key: 30 days made a key that never expires");
+    await call("DELETE", `/api/team/keys/${key.id}`);
+  });
+
   await open("list inputs", async (page) => {
     await signIn(page);
     await visit(page, "/data/probes/schema");

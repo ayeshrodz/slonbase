@@ -636,10 +636,11 @@ and a self-hosted provider may be on a private network. Tests:
   the email they were sent to.
 - **MFA** sessions are bound to the record and collection, expire, need a different second
   method, and are single-use even when two requests race.
-- **OAuth2** only uses emails the provider marks as verified. Microsoft's `mail` isn't used,
-  since Microsoft doesn't verify it. An unverified record that matches a provider's verified
-  email gets a new password and `tokenKey` before it's marked verified, so whoever created it
-  can't keep access. Linking an account that's already linked to another record fails. PKCE is
+- **OAuth2** only uses an email known to be verified: the provider marks it so, documents that
+  it returns only verified ones (Twitch), or the address is the account's own mailbox
+  (mailcow). Others aren't used (Box, Facebook, Linear, Microsoft, Spotify, VK, Yandex). An
+  unverified record that matches a provider's verified email gets a new password and `tokenKey`
+  before it's marked verified, so whoever created it can't keep access. Linking an account that's already linked to another record fails. PKCE is
   on by default.
 - **Auth fields in the records API:** only superusers and managers (`manageRule`) can set
   `verified` or change another record's email or password. A record changing its own password
@@ -657,7 +658,7 @@ and a self-hosted provider may be on a private network. Tests:
 - **bcrypt reads only the first 72 bytes of a password.** The default maximum of 71 characters
   stays under that for ASCII, but a password of non-ASCII characters, or a higher maximum, can
   go over it. The bytes past 72 are then ignored.
-- **A self-hosted GitLab** with email confirmation turned off reports unconfirmed emails as the
-  user's email. Use such an instance as a provider only if it confirms emails.
+- **A self-hosted GitLab** with email confirmation turned off marks every account as confirmed.
+  Use such an instance as a provider only if it confirms emails.
 - **Concurrent password resets with the same token** can both succeed (the last one wins). That
   needs the token, which already allows the reset.

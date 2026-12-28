@@ -26,8 +26,9 @@ use crate::app::App;
 use crate::auth::RequestAuth;
 use crate::collections::model::Collection;
 use crate::error::{ApiError, ErrorInfo};
-use crate::filter::{Params, RequestInfo, Scope, compile_sort, to_sql};
+use crate::filter::{Params, RequestInfo, Scope, SortKey, sort_keys, to_sql};
 use crate::paging::Paging;
+use crate::records::cursor::Keyset;
 
 pub const LEVEL_DEBUG: i32 = -4;
 pub const LEVEL_INFO: i32 = 0;
@@ -631,7 +632,25 @@ fn filter_sql(query: &HashMap<String, String>, params: &mut Params) -> Result<St
     to_sql(filter, &scope, params).map_err(bad_filter)
 }
 
-/// `GET /api/logs` (`page`, `perPage`, `sort`, `filter`, `skipTotal`)
+/// What a `sort` of the log orders by.
+fn log_sort(sort: &str, params: &Params) -> Result<(Vec<SortKey>, Params), ApiError> {
+    let request = RequestInfo::new("GET");
+    let scope = Scope {
+        collection: &LOGS,
+        alias: ALIAS,
+        request: &request,
+        allow_hidden: true,
+    };
+    let (mut keys, params) = sort_keys(sort, &scope, params, None).map_err(bad_filter)?;
+    // (a date field may be empty, the log's `created` may not: see `logs_created_idx`)
+    let created = format!(r#"{ALIAS}."created""#);
+    for key in keys.iter_mut().filter(|key| key.sql == created) {
+        key.never_null();
+    }
+    Ok((keys, params))
+}
+
+/// `GET /api/logs` (`page`, `perPage`, `sort`, `filter`, `skipTotal`, `cursor`)
 pub async fn list(
     State(app): State<Arc<App>>,
     Query(query): Query<HashMap<String, String>>,
@@ -652,27 +671,61 @@ pub async fn list(
         .get("sort")
         .cloned()
         .unwrap_or_else(|| "-@rowid".into());
-    let request = RequestInfo::new("GET");
-    let scope = Scope {
-        collection: &LOGS,
-        alias: ALIAS,
-        request: &request,
-        allow_hidden: true,
+    let (order, mut sort_params) = log_sort(&sort, &params)?;
+    // with `cursor`, a page starts after the entry the last one ended with (see `Keyset`)
+    let keyset = match query.get("cursor") {
+        Some(raw) => Some(Keyset::new(
+            &core.auth_secret(),
+            &LOGS,
+            &auth,
+            &sort,
+            &order,
+            raw,
+        )?),
+        None => None,
     };
-    let (order, sort_params) = compile_sort(&sort, &scope, &params, None).map_err(bad_filter)?;
+    let order: Vec<String> = order.iter().map(SortKey::order_by).collect();
+    let mut columns = COLUMNS.to_string();
+    let mut wanted = condition.clone();
+    // the entries a second query takes when the first one's run out (see `After::nulls`)
+    let mut tail = None;
+    if let Some(keyset) = &keyset {
+        columns = format!("{columns}, {}", keyset.select());
+        (wanted, tail) = keyset.page(&condition, &mut sort_params);
+    }
+    let entries = |wanted: &str, limit: i64, offset: i64| {
+        format!(
+            "SELECT {columns} FROM _slonbase.logs {ALIAS} WHERE {wanted} ORDER BY {} LIMIT {limit} OFFSET {offset}",
+            order.join(", ")
+        )
+    };
+    // (one more than a cursor's page holds says whether there is another; its pages have no
+    // number)
+    let (page, limit, offset) = match keyset {
+        Some(_) => (1, per_page + 1, 0),
+        None => (page, per_page, paging.offset()),
+    };
 
     let client = core.db().get().await?;
-    let rows = client
+    let mut rows = client
         // (typed: a filter can bind a value that its SQL doesn't use)
-        .query_typed(
-            &format!(
-                "SELECT {COLUMNS} FROM _slonbase.logs {ALIAS} WHERE {condition} ORDER BY {} LIMIT {per_page} OFFSET {}",
-                order.join(", "),
-                paging.offset()
-            ),
-            &sort_params.typed(),
-        )
+        .query_typed(&entries(&wanted, limit, offset), &sort_params.typed())
         .await?;
+    if let Some((nulls, tail_params)) = tail {
+        let missing = limit - rows.len() as i64;
+        if missing > 0 {
+            let sql = entries(&nulls, missing, 0);
+            rows.extend(client.query_typed(&sql, &tail_params.typed()).await?);
+        }
+    }
+    let cursor = match &keyset {
+        Some(keyset) => Some(
+            keyset
+                .cut(&mut rows, per_page)
+                .map_err(ApiError::internal)?,
+        ),
+        None => None,
+    };
     let items: Vec<Value> = rows.iter().map(row_json).collect();
 
     let (total_items, total_pages) = if skip_total {
@@ -687,13 +740,17 @@ pub async fn list(
             .get(0);
         (total, (total + per_page - 1) / per_page)
     };
-    Ok(Json(json!({
+    let mut answer = json!({
         "page": page,
         "perPage": per_page,
         "totalItems": total_items,
         "totalPages": total_pages,
         "items": items,
-    })))
+    });
+    if let Some(cursor) = cursor {
+        answer["cursor"] = cursor.into();
+    }
+    Ok(Json(answer))
 }
 
 /// `GET /api/logs/{id}`
@@ -754,6 +811,9 @@ pub async fn truncate(
     auth.require_superuser()?;
     let client = core.db().get().await?;
     client.batch_execute("TRUNCATE _slonbase.logs").await?;
+    // (given back first: a read of the figures, which this waits for, may need a connection)
+    drop(client);
+    core.log_figures.clear().await;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -781,6 +841,17 @@ mod tests {
     }
 
     use super::*;
+
+    /// `created` is never empty: its sort is written as `logs_created_idx` is ordered, so a
+    /// page doesn't sort the whole log.
+    #[test]
+    fn sorting_the_log_by_time_matches_its_index() {
+        for (sort, direction) in [("created", "ASC"), ("-created", "DESC")] {
+            let (keys, _) = log_sort(sort, &Params::default()).unwrap();
+            assert_eq!(keys[0].order_by(), format!(r#"t."created" {direction}"#));
+            assert!(!keys[0].nullable);
+        }
+    }
 
     #[test]
     fn the_dashboards_pages_are_told_from_other_referers() {

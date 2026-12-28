@@ -15,12 +15,15 @@ slonbase speaks plain HTTP. Put it behind a reverse proxy that terminates TLS, k
 on `127.0.0.1` (the default), and set the app URL (`meta.appURL`) to the public address, since
 email links use it.
 
-Two things matter for the proxy:
+Three things matter for the proxy:
 
 - **Realtime** uses Server-Sent Events (`/api/realtime`), which are long-lived responses. The
   proxy must not buffer them, and its read timeout must be longer than slonbase's 30 second
   keep-alive. slonbase sends `X-Accel-Buffering: no`, which nginx honors.
 - **Uploads:** raise the proxy's body size limit to your largest file field.
+- **HTTP/2:** turn it on for browsers (the examples below have it). Over HTTP/1.1 a browser opens
+  six connections to a server, and live updates and images can take them all, so that other
+  requests wait.
 
 slonbase compresses its JSON answers itself (gzip, never the ones that carry tokens;
 see [compression](api.md#compression)), so leave compression off for `/api/` at the
@@ -107,7 +110,7 @@ uploads fail (the client gets a generic `500`, and only the log says "Permission
 `chown 65532:65532` the directory, or run the container as root, as the
 [platform setups](platforms.md) do. Its health check
 (`slonbase health`) fails while the server starts or can't reach the database. Pin a version tag
-(`ghcr.io/ayeshrodz/slonbase:2.8.3`) rather than `latest` in production. A stop takes up to
+(`ghcr.io/ayeshrodz/slonbase:2.8.5`) rather than `latest` in production. A stop takes up to
 35 seconds when jobs or a restore are running, and `docker stop` kills after 10 by default: set
 `stop_grace_period: 40s` (Compose, as the repository's `compose.yaml` does) or
 `terminationGracePeriodSeconds: 40` (Kubernetes) or more.
@@ -129,8 +132,8 @@ uploads fail (the client gets a generic `500`, and only the log says "Permission
 - **Durability vs. write latency:** with PostgreSQL's default `synchronous_commit = on`, every
   write waits for the WAL to reach the disk. `ALTER DATABASE slonbase SET synchronous_commit = off`
   makes single writes faster still (see the [benchmarks](../bench/README.md)). A crash can then lose
-  the last fraction of a second of commits, but never corrupts data. (Embedded SQLite backends
-  make the same trade-off by default.)
+  the last fraction of a second of commits, but never corrupts data. (PocketBase's
+  SQLite settings make the same trade-off.)
 - **Your data is ordinary tables** in the `slonbase` schema, so you can query them, replicate
   them, and back them up with the usual tools. Change their structure only through slonbase (the
   dashboard or the collections API), so the collection definitions stay in sync.

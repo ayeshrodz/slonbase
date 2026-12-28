@@ -74,6 +74,9 @@ export const remembered = {
   },
 };
 
+// the status request that is out, shared by those who ask meanwhile (see `systemStatus`)
+let statusRequest = null;
+
 // whether the last session ended on its own, not by signing out here
 let ended = false;
 // whether this tab's session is in the storage it shares with the other tabs
@@ -84,6 +87,7 @@ let stored = !!auth;
 function adopt(next) {
   if (!next || !auth || !next.record || !auth.record || auth.record.id !== next.record.id) {
     recent.clear();
+    statusRequest = null;
     fileToken = { value: "", until: 0 };
     accountChanges++;
   }
@@ -148,6 +152,11 @@ export const session = {
   },
 };
 
+// how long a read may take before it is given up, so that nothing shows its placeholder forever
+// (writes have none: an import or a backup takes as long as the data is large)
+const READ_TIMEOUT = 60_000;
+const TOO_SLOW = "The server took too long to answer.";
+
 export async function request(method, path, body, options = {}) {
   const headers = Object.assign({}, options.headers || {});
   if (session.token && !options.noAuth) headers.Authorization = session.token;
@@ -156,10 +165,15 @@ export async function request(method, path, body, options = {}) {
     headers["Content-Type"] = "application/json";
     payload = stringify(body);
   }
+  // (a caller's own signal, to drop a request that was superseded, comes on top of the limit)
+  const limit = method === "GET" ? AbortSignal.timeout(READ_TIMEOUT) : null;
+  const signal = limit && options.signal ? AbortSignal.any?.([options.signal, limit]) ?? options.signal : (options.signal ?? limit);
+  const tooSlow = () => limit?.aborted && !options.signal?.aborted;
   let res;
   try {
-    res = await fetch(path.startsWith("/") ? BASE + path : path, { method, headers, body: payload, signal: options.signal });
+    res = await fetch(path.startsWith("/") ? BASE + path : path, { method, headers, body: payload, signal });
   } catch (err) {
+    if (tooSlow()) throw new ApiError(0, TOO_SLOW);
     if (err.name === "AbortError") throw err;
     throw new ApiError(0, "Can't reach the server.");
   }
@@ -168,6 +182,8 @@ export async function request(method, path, body, options = {}) {
   // (records and their history keep integers JavaScript can't hold exactly)
   const read = /^\/api\/collections\/[^/]+\/records/.test(path) ? parse : JSON.parse;
   const text = await res.text().catch(() => "");
+  // (cut short while the answer was still coming: not an empty answer)
+  if (tooSlow()) throw new ApiError(0, TOO_SLOW);
   let data = text;
   if (type.includes("application/json")) {
     try {
@@ -194,6 +210,32 @@ export const api = {
   put: (path, body, options) => request("PUT", path, body, options),
   delete: (path, options) => request("DELETE", path, undefined, options),
 };
+
+// GET /api/system/status for the parts of a page that ask at the same moment (the status bar and
+// the Overview): one request, one answer. It has a time limit, so that one that never completes
+// doesn't stand in for every later one.
+export function systemStatus() {
+  if (!statusRequest) {
+    const signal = AbortSignal.timeout(30_000);
+    const mine = api
+      .get("/api/system/status", { signal })
+      .then((status) => {
+        // (an answer whose body stalled and was cancelled comes back empty, not as an error)
+        if (signal.aborted) throw new ApiError(0, "The status request timed out.");
+        return status;
+      })
+      .catch((error) => {
+        // the limit ran out before an answer came: the server is slow, not out of reach
+        if (signal.aborted) throw new ApiError(0, "The status request timed out.");
+        throw error;
+      })
+      .finally(() => {
+        if (statusRequest === mine) statusRequest = null;
+      });
+    statusRequest = mine;
+  }
+  return statusRequest;
+}
 
 export function qs(params) {
   const search = new URLSearchParams();

@@ -49,6 +49,11 @@ impl Errors {
         }
     }
 
+    /// Drops the errors `keep` answers false for.
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&str, &Issue) -> bool) {
+        self.0.retain(|path, issue| keep(path, issue));
+    }
+
     pub fn contains(&self, path: &str) -> bool {
         self.0.contains_key(path)
     }

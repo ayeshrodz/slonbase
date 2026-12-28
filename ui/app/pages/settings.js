@@ -14,6 +14,7 @@ import {
   Modal,
   SheetHead,
   Skeleton,
+  LoadFailed,
   Empty,
   Callout,
   Segmented,
@@ -104,7 +105,9 @@ export function Settings({ section }) {
         )}
       </nav>
       <div key=${active.id}>
-        ${needsDraft && !s.draft
+        ${needsDraft && !s.draft && s.loadError
+          ? html`<${LoadFailed} error=${s.loadError} onRetry=${s.load} />`
+          : needsDraft && !s.draft
           ? html`<div class="stack"><${Skeleton} height=${160} /><${Skeleton} height=${120} /></div>`
           : html`
               ${active.id === "general" && html`<${Application} s=${s} />`}

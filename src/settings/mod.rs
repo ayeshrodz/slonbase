@@ -973,7 +973,7 @@ mod tests {
         let Value::Object(body) = body else {
             unreachable!()
         };
-        let next = prepare_patch(&current, body, &Default::default()).unwrap();
+        let next = prepare_patch(&current, body, &Default::default(), false).unwrap();
         assert_eq!(next.smtp.password, "p");
         assert_eq!(next.smtp.port, 2525);
         assert_eq!(next.s3.secret, "new");
@@ -989,7 +989,7 @@ mod tests {
             body
         };
         let bad = json!({ "realtime": { "topics": [{ "name": "a", "rule": "nope = 1" }] } });
-        let err = prepare_patch(&Settings::default(), patch(bad), &Default::default())
+        let err = prepare_patch(&Settings::default(), patch(bad), &Default::default(), false)
             .expect_err("an invalid rule");
         assert!(
             err.data["realtime"]["topics"]["0"].get("rule").is_some(),
@@ -1002,7 +1002,7 @@ mod tests {
             rule: Some("@collection.gone.id != ''".into()),
         });
         let other = json!({ "meta": { "appName": "Other" } });
-        prepare_patch(&current, patch(other), &Default::default()).unwrap();
+        prepare_patch(&current, patch(other), &Default::default(), false).unwrap();
     }
 
     #[test]

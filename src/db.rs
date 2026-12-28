@@ -721,6 +721,15 @@ const MAX_STATEMENTS: usize = 256;
 /// SQL texts remembered for [`seen_before`]; past it, they're forgotten.
 const MAX_SEEN: usize = 8192;
 
+/// The longest statement kept prepared: a connection holds each one's text and plan, and a
+/// request can make one of nearly any length, with a long filter or JSON path.
+const MAX_PREPARED_SQL: usize = 64 << 10;
+
+/// Whether `sql` is one to prepare: short enough to keep, and seen before.
+fn worth_preparing(sql: &str) -> bool {
+    sql.len() <= MAX_PREPARED_SQL && seen_before(sql)
+}
+
 /// Whether this SQL text ran recently. Only SQL seen before is prepared and kept, so a query
 /// that comes once (a filter typed once, or many sent to fill the caches) runs as before, and
 /// the cache holds what repeats: the queries of the app's screens.
@@ -784,7 +793,7 @@ pub trait TextQuery: Sync {
         Output = Result<Option<tokio_postgres::Statement>, tokio_postgres::Error>,
     > + Send {
         async move {
-            if !seen_before(sql) {
+            if !worth_preparing(sql) {
                 return Ok(None);
             }
             let cache = self.statement_cache();
@@ -922,6 +931,16 @@ impl<'a> TextQuery for deadpool_postgres::Transaction<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_very_long_statement_is_never_prepared() {
+        let short = "SELECT 1 -- worth keeping";
+        assert!(!worth_preparing(short));
+        assert!(worth_preparing(short));
+        let long = format!("SELECT '{}'", "x".repeat(MAX_PREPARED_SQL));
+        assert!(!worth_preparing(&long));
+        assert!(!worth_preparing(&long));
+    }
     use crate::tls::KeyExchange;
     use tokio_postgres::config::SslMode;
 

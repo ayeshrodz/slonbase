@@ -56,7 +56,7 @@ mod hooks;
 mod read;
 mod write;
 
-pub use aggregate::aggregate;
+pub use aggregate::{aggregate, aggregate_posted};
 use cascade::*;
 pub use history::history;
 use hooks::*;

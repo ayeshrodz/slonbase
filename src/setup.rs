@@ -45,6 +45,9 @@ impl From<SetupError> for ApiError {
         match err {
             SetupError::Validation(errors) => ApiError::validation(errors),
             SetupError::BadRequest(message) => ApiError::bad_request(message),
+            SetupError::Internal(err) if err.chain().any(|e| e.is::<crate::passwords::Busy>()) => {
+                ApiError::internal(err)
+            }
             SetupError::Internal(err) => {
                 tracing::error!(error = %format!("{err:#}"), "setup failed");
                 // only the person holding the setup token sees this, and they need the details

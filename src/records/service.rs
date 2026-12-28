@@ -422,7 +422,14 @@ impl Core {
         let c = self.collection(collection)?;
         let registry = self.registry();
         let (registry, c) = (&registry, &c);
+        // a save that sets a password takes a place among the writes that do, as the API's do
+        // (see `password_turn`), unless it is made from inside a write, which holds a
+        // connection already and may be one of those that have the places. (One whose password
+        // only a hook sets takes none, and waits for its turn no longer than any other.)
+        let sets_password = !crate::records::unit::inside_write()
+            && crate::records::values::sets_password(c, &data);
         RecordWrite::new(self)
+            .sets_password_from_code(sets_password)
             .run(move |tx, effects, _| {
                 Box::pin(save_in(self, registry, tx, c, data, uploads, effects))
             })

@@ -93,10 +93,12 @@ const sb = new Slonbase("https://new.example.com");
 ```
 
 What differs is listed in [its README](https://github.com/slonbase/js-sdk#moving-from-pocketbase). An app that already used
-PocketBase's SDK with slonbase keeps its users signed in. For Dart, stay with PocketBase's Dart SDK.
+PocketBase's SDK with slonbase keeps its users signed in with
+`new Slonbase(url, new LocalAuthStore("pocketbase_auth"))`. For Dart, stay with PocketBase's Dart SDK.
 
 For Python, [slonbase's SDK](https://github.com/slonbase/python-sdk) (`pip install slonbase`) has PocketBase's method
-names written in snake_case (`getFirstListItem` is `get_first_list_item`). PocketBase has no official Python SDK.
+names written in snake_case (`getFirstListItem` is `get_first_list_item`). PocketBase has no official Python SDK. See
+the [Python SDK guide](sdks/python.md).
 
 ## JavaScript hooks
 
@@ -208,6 +210,10 @@ A few answers differ on purpose:
   `ann@example.com` are the same address); PocketBase compares them as written.
 - **Settings have more sections.** `GET /api/settings` also returns `login`, `security`,
   `mailLayout`, `files`, `schedule` and `realtime`, which PocketBase doesn't have.
+- **OAuth2 sign-in doesn't use the email from Box, Facebook, Linear, VK or Yandex**, which isn't
+  known to be verified, and uses Notion's only when Notion says it is. Accounts already linked
+  keep signing in. GitHub's public email is used only when the account's email list shows it
+  verified. See [providers](api/auth.md#providers).
 - **OAuth2 sign-in verifies a record only when its email is the provider's** (compared without
   regard to case). An unverified record that matches is marked verified and, unless you are
   signed in as that record, its password is replaced with a random one and its sessions end. A

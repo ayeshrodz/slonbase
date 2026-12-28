@@ -38,7 +38,7 @@ async fn settled_status(app: &Arc<App>, auth: &str) -> Value {
         let (status, body) = request(
             app,
             "GET",
-            "/api/system/status",
+            "/api/system/status?fresh=true",
             &from_dashboard(auth, &page),
             None,
         )
@@ -290,6 +290,49 @@ async fn the_hours_add_up_to_the_day_and_the_settings_that_hide_requests_are_rep
     .await;
     assert_eq!(status["logging"]["enabled"], false);
     assert_eq!(status["logging"]["partial"], "");
+    drop(app);
+    tdb.drop_db().await;
+}
+
+/// The log's figures are read once for everyone who asks within a few seconds (each open tab
+/// asks), unless `fresh` is asked for; emptying the log drops them.
+#[tokio::test]
+async fn the_log_figures_are_shared_for_a_few_seconds() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) = ready_app(&tdb).await;
+    let auth = bearer(&token);
+    let page = format!("https://{HOST}/_/#/health");
+    let figures = |uri: &'static str| {
+        let (app, auth, page) = (app.clone(), auth.clone(), page.clone());
+        async move {
+            let headers = from_dashboard(&auth, &page);
+            let (status, body) = request(&app, "GET", uri, &headers, None).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body["logs"]["requests24h"].as_i64().unwrap()
+        }
+    };
+    let before = settled_status(&app, &auth).await["logs"]["requests24h"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(figures("/api/system/status").await, before);
+    let (status, _) = request(&app, "GET", "/api/collections/nope/records", &[], None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let after = settled_status(&app, &auth).await["logs"]["requests24h"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(after, before + 1);
+    // (what a fresh read found is what the next reader gets)
+    assert_eq!(figures("/api/system/status").await, after);
+    let (status, _) = request(&app, "GET", "/api/collections/nope/records", &[], None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(figures("/api/system/status").await, after);
+    let headers = from_dashboard(&auth, &page);
+    let (status, _) = request(&app, "DELETE", "/api/logs", &headers, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(figures("/api/system/status").await < after);
     drop(app);
     tdb.drop_db().await;
 }

@@ -128,10 +128,12 @@ step "B1. setup fails after the role exists"
 : >/tmp/cmdlines
 ( while :; do cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' ' ' >>/tmp/cmdlines; done ) &
 watcher=$!
-# the watcher must catch a command line that holds a secret, or "none found" means nothing
-sh -c 'sleep 2' canary-secret-value &
+# the watcher must catch a command line that holds a secret, or "none found" means nothing. The
+# second command keeps a shell that would replace itself with sleep (bash does) from dropping the
+# argument, and [e] keeps grep from finding its own command line in the file
+sh -c 'sleep 2; :' canary-secret-value &
 wait $!
-grep -q 'canary-secret-value' /tmp/cmdlines || { kill "$watcher" 2>/dev/null; fail "the process watcher can't see command lines"; }
+grep -q 'canary-secret-valu[e]' /tmp/cmdlines || { kill "$watcher" 2>/dev/null; fail "the process watcher can't see command lines"; }
 if SLONBASE_PACKAGE="$V1" SLONBASE_EMAIL=not-an-email installer >/tmp/b1.log 2>&1; then
     kill "$watcher" 2>/dev/null; cat /tmp/b1.log; fail "setup with an invalid email succeeded"
 fi
@@ -147,7 +149,53 @@ if grep -qF "$pw" /tmp/cmdlines; then fail "the role's password was on a command
 [ "$(stat -c %a /var/lib/slonbase-install/install.env)" = 600 ] || fail "the state file isn't private"
 echo "ok: role kept, password saved privately"
 
+step "B1b. a rerun leaves a password the role already has"
+role_password() { psql_as "SELECT rolpassword FROM pg_authid WHERE rolname = 'itest'"; }
+before=$(role_password)
+if SLONBASE_PACKAGE="$V1" SLONBASE_EMAIL=not-an-email installer >/tmp/b1b.log 2>&1; then
+    cat /tmp/b1b.log; fail "setup with an invalid email succeeded"
+fi
+[ "$(role_password)" = "$before" ] || { cat /tmp/b1b.log; fail "the rerun set the role's password again"; }
+echo "ok: left as it was"
+
+# as after a run stopped between creating the role and setting its password
+psql_as "ALTER ROLE itest PASSWORD NULL" >/dev/null
+
+# credcheck refuses a hashed password unless told otherwise (apt images: it is packaged there)
+major=$(psql_as "SELECT current_setting('server_version_num')::int / 10000")
+if command -v apt-get >/dev/null 2>&1 && apt-get install -y -q "postgresql-$major-credcheck" >/tmp/credcheck.log 2>&1; then
+    step "B1c. a server that refuses hashed passwords"
+    psql_as "ALTER SYSTEM SET session_preload_libraries = 'credcheck'" >/dev/null
+    psql_as "SELECT pg_reload_conf()" >/dev/null
+    refused() { # refused <log>
+        grep -q "refuses a hashed password" "$1" || { cat "$1"; fail "no explanation of the refusal"; }
+        if grep -q "Enter new password" "$1"; then cat "$1"; fail "psql's prompts are in the message"; fi
+    }
+    if SLONBASE_PACKAGE="$V1" SLONBASE_EMAIL=a@example.com installer >/tmp/b1c.log 2>&1; then
+        cat /tmp/b1c.log; fail "the installer went on without a password for its role"
+    fi
+    refused /tmp/b1c.log
+    # a role the run itself creates isn't left behind
+    mv /var/lib/slonbase-install/install.env /tmp/install.env.itest
+    if SLONBASE_DB_USER=refused SLONBASE_DB_NAME=refused SLONBASE_PACKAGE="$V1" SLONBASE_EMAIL=a@example.com \
+        installer >/tmp/b1d.log 2>&1; then
+        cat /tmp/b1d.log; fail "the installer went on without a password for its role"
+    fi
+    refused /tmp/b1d.log
+    [ "$(psql_as "SELECT count(*) FROM pg_roles WHERE rolname = 'refused'")" = 0 ] \
+        || fail "a role without a password was left behind"
+    mv /tmp/install.env.itest /var/lib/slonbase-install/install.env
+    psql_as "ALTER SYSTEM RESET session_preload_libraries" >/dev/null
+    psql_as "SELECT pg_reload_conf()" >/dev/null
+    echo "ok: explained, no role left behind"
+else
+    echo "skipped: no credcheck package for this system's PostgreSQL"
+fi
+
 step "B2. the rerun reuses the role"
+# the server logs every statement from here on, to see what the installer sends it
+psql_as "ALTER SYSTEM SET log_statement = 'all'" >/dev/null
+psql_as "SELECT pg_reload_conf()" >/dev/null
 # watch every process's command line while the installer runs: no password may appear in one
 : >/tmp/cmdlines
 ( while :; do cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' ' ' >>/tmp/cmdlines; done ) &
@@ -159,6 +207,12 @@ grep -q 'slonbase setup' /tmp/cmdlines || fail "the process watcher never saw sl
 if grep -q 'owner-password-1' /tmp/cmdlines; then fail "the superuser password was on a command line"; fi
 if grep -q 'postgres://itest' /tmp/cmdlines; then fail "the database URL was on a command line"; fi
 grep -q "Continuing an earlier install" /tmp/b2.log || fail "the rerun didn't reuse the saved password"
+server_log() {
+    cat /var/log/postgresql/*.log /var/lib/pgsql/data/log/*.log /tmp/pg.log 2>/dev/null || true
+}
+server_log | grep -q "PASSWORD 'SCRAM-SHA-256" \
+    || fail "the server's log has no hashed password, so the check below proves nothing"
+if server_log | grep -qF "$pw"; then fail "the role's password reached the server's log"; fi
 [ ! -e /var/lib/slonbase-install ] || fail "the state folder outlived setup"
 grep -q '^url' /etc/slonbase/config.toml || fail "no database in the configuration"
 echo "ok: installed"

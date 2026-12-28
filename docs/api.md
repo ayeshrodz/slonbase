@@ -1,10 +1,14 @@
 # API
 
-slonbase serves your data over a REST API, with a realtime stream for changes. Call it with
+slonbase serves your data over a REST API, with a realtime stream for changes. Call the API with
 [slonbase's JavaScript SDK](https://github.com/slonbase/js-sdk) (`npm install slonbase`) or its
-[Python SDK](https://github.com/slonbase/python-sdk) (`pip install slonbase`), with any HTTP client, or with PocketBase's [JavaScript](https://ganigeorgiev.com/pocketbase/js-sdk) and
+[Python SDK](https://github.com/slonbase/python-sdk) (`pip install slonbase`), with any HTTP client,
+or with PocketBase's [JavaScript](https://ganigeorgiev.com/pocketbase/js-sdk) and
 [Dart](https://ganigeorgiev.com/pocketbase/dart-sdk) SDKs. The JavaScript one is
-[tested](../compat/) against slonbase in CI; the Dart one is expected to work but isn't tested.
+[tested](../compat/) against slonbase in CI; the Dart one is expected to work but isn't tested. The
+[SDK pages](sdks.md) show how to install and use slonbase's own.
+
+<!-- tabs -->
 
 ```js
 import Slonbase from "slonbase";
@@ -13,6 +17,16 @@ const sb = new Slonbase("https://app.example.com");
 await sb.collection("users").authWithPassword("ann@example.com", "secret123");
 const posts = await sb.collection("posts").getList(1, 20, { filter: 'status = "live"' });
 ```
+
+```py
+from slonbase import Slonbase
+
+sb = Slonbase("https://app.example.com")
+sb.collection("users").auth_with_password("ann@example.com", "secret123")
+posts = sb.collection("posts").get_list(1, 20, filter='status = "live"')
+```
+
+<!-- /tabs -->
 
 ![Your app calls slonbase over HTTP; slonbase checks the API rules and keeps the data in PostgreSQL and the files on disk or S3](assets/diagrams/how-it-works-light.svg)
 
@@ -58,6 +72,13 @@ field:
 | `403` | Not allowed for this caller, such as a `null` rule |
 | `404` | No such thing, or a rule hides it |
 | `429` | Too many requests: wait, then try again |
+| `503` | The server can't take the request now: wait, then try again |
+
+A `429` says in `Retry-After` how many seconds to wait, when the server knows: a rate limit rule,
+a locked-out sign-in (the whole length of the lockout) and templates sent over their limit. The
+maintenance answer (`503`) has the header too, and so has the `503` of a server with more
+passwords to check than it can (see
+[password hashes](security.md#password-hashes)). Pages of another origin can read it.
 
 ## PocketBase compatibility
 

@@ -65,6 +65,11 @@ applied once per database, not once per server.
   stay in step.
 - **Projects** each have their own migrations, in `<projects.path>/<name>/migrations`.
 
+A migration file written by an earlier release may hold a rule that can no longer be saved
+because it uses a back-relation (`comments_via_post`). It is still applied, with a warning in the
+log: the stored rule refuses what it is for until you change it
+([filtering](api/filtering.md#fields-you-can-name)).
+
 ## Automigrate
 
 With automigrate on (`--automigrate=true`, `SLONBASE_AUTOMIGRATE=true` or

@@ -1,4 +1,9 @@
-# slonbase and PocketBase: how they differ
+# A PocketBase alternative on PostgreSQL
+
+PocketBase stores its data in SQLite, and there are
+[no plans to support other databases](https://pocketbase.io/faq/).
+slonbase is for people who like PocketBase's way of working and want PostgreSQL underneath: an
+existing PocketBase app can move over with its data, its JavaScript SDK and most of its hooks.
 
 PocketBase is an open-source backend in a single Go binary, with SQLite inside. It inspired
 slonbase, and slonbase keeps its API shape so that PocketBase's client SDKs, hooks and data carry
@@ -28,6 +33,7 @@ importer does and doesn't bring over, are in [migrating](migrating-from-pocketba
 |---|---|---|
 | Database | PostgreSQL 15+ (yours, or managed) | SQLite, inside the process |
 | Your data | Real tables: SQL, replicas, `pg_dump`, reporting tools | A SQLite file |
+| Data features | Also vectors, PostGIS shapes, time series, materialized views, record history, aggregates, full-text search and bulk import | Plain fields, `geoPoint` and views |
 | Instances | Any number on one database, behind any load balancer | One |
 | Projects | Many isolated projects in one installation, with a command center | One installation per process |
 | Realtime | Every change to a table, including SQL and other programs | Changes made through the app |
@@ -46,6 +52,20 @@ PostgreSQL's planner on lists and filters (see the [benchmarks](benchmarks.md)).
 
 **Choose PocketBase** when you want zero moving parts: one file with SQLite inside, nothing else to
 run, one small app on one small machine, or you extend it in Go.
+
+## Moving an app over
+
+```sh
+slonbase import-pocketbase /path/to/pb_data
+```
+
+This imports collections, records, files, settings and password hashes, so your users keep their
+passwords. Read [migrating from PocketBase](migrating-from-pocketbase.md) first: it covers the
+differences that can matter to an app, and how to try the move on a copy.
+
+Comparing more than these two? See slonbase next to [Supabase](slonbase-vs-supabase.md),
+[Firebase](slonbase-vs-firebase.md), [Appwrite](slonbase-vs-appwrite.md) and
+[PostgREST](slonbase-vs-postgrest.md).
 
 slonbase is an independent project and isn't affiliated with PocketBase, a project by Gani
 Georgiev.

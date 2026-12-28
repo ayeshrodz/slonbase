@@ -2,13 +2,23 @@
 
 Users are records of an **auth collection**, such as `users`. Signing in returns a token; send
 it in the `Authorization` header and every [API rule](filtering.md#api-rules) sees who is
-asking. The SDK does that for you.
+asking. The [SDKs](../sdks.md) do that for you.
+
+<!-- tabs -->
 
 ```js
 import Slonbase from "slonbase";
 
 const sb = new Slonbase("http://localhost:8090");
 ```
+
+```py
+from slonbase import Slonbase
+
+sb = Slonbase("http://localhost:8090")
+```
+
+<!-- /tabs -->
 
 ![Signing in returns a token; the app sends it with each request, and the rules see who is asking](../assets/diagrams/sign-in-light.svg)
 
@@ -26,6 +36,18 @@ await sb.collection("users").create({
   name: "Carol",
 });
 await sb.collection("users").requestVerification("carol@example.com");
+```
+
+```py
+sb.collection("users").create(
+    {
+        "email": "carol@example.com",
+        "password": "a-long-password",
+        "passwordConfirm": "a-long-password",
+        "name": "Carol",
+    }
+)
+sb.collection("users").request_verification("carol@example.com")
 ```
 
 ```sh
@@ -48,6 +70,16 @@ console.log(sb.authStore.isValid, sb.authStore.token !== ""); // true true
 console.log(sb.authStore.record.id);
 
 sb.authStore.clear(); // sign out
+```
+
+```py
+auth = sb.collection("users").auth_with_password("ann@example.com", "secret123")
+
+print(auth.record.name)  # "Ann"
+print(sb.auth_store.is_valid, sb.auth_store.token != "")  # True True
+print(sb.auth_store.record.id)
+
+sb.auth_store.clear()  # sign out
 ```
 
 ```sh
@@ -101,8 +133,9 @@ The `400` is the same for a wrong password and for an account that doesn't exist
 ## Keeping the user signed in
 
 The SDK stores the token and the record in `sb.authStore`. In a browser it keeps them in
-`localStorage`, so a reload stays signed in. Refresh the token when your app starts: it proves
-the account still exists and extends the session.
+`localStorage`, so a reload stays signed in. The Python SDK keeps them in `sb.auth_store`, in
+memory. Refresh the token when your app starts: it proves the account still exists and extends
+the session.
 
 <!-- tabs -->
 
@@ -116,6 +149,17 @@ sb.authStore.onChange((token, record) => {
 if (sb.authStore.isValid) {
   await sb.collection("users").authRefresh();
 }
+```
+
+```py
+sb.collection("users").auth_with_password("ann@example.com", "secret123")
+
+sb.auth_store.on_change(
+    lambda token, record: print("signed in" if record else "signed out")
+)
+
+if sb.auth_store.is_valid:
+    sb.collection("users").auth_refresh()
 ```
 
 ```sh
@@ -144,16 +188,25 @@ and [many more](#providers)). In the provider's console, set the redirect URL to
 await sb.collection("users").authWithOAuth2({ provider: "google" });
 ```
 
+```py
+# in a desktop or command line app: opens the provider's page in the web browser and signs in
+sb.collection("users").auth_with_oauth2("google")
+```
+
 <!-- /tabs -->
 
-In a mobile app, or where you handle the redirect yourself, send the code the provider gave
-back:
+In a mobile app, or where you handle the redirect yourself, as a web app in Python does, send the
+code the provider gave back:
 
 <!-- no-run: needs a code from a provider -->
 <!-- tabs -->
 
 ```js
 await sb.collection("users").authWithOAuth2Code("google", code, codeVerifier, redirectURL);
+```
+
+```py
+sb.collection("users").auth_with_oauth2_code("google", code, code_verifier, redirect_url)
 ```
 
 <!-- /tabs -->
@@ -178,14 +231,38 @@ Connect provider (`oidc`, `oidc2`, `oidc3` with your URLs), with PKCE (except Li
 without a user info URL is read from its validated `id_token`; set `extra.jwksURL` to verify
 its signature, `extra.requireSignature` (`true`) to refuse the provider without it, and
 `extra.issuers` to accept only some issuers. Any provider can set `extra.httpsOnly` (`true`) to
-refuse redirects from `https://` to `http://` on its requests. Only emails the provider has
-verified are used to find existing records. Client secrets are never returned by the API.
+refuse redirects from `https://` to `http://` on its requests. Client secrets are never returned
+by the API.
+
+Only a verified email finds an existing record or becomes a new one's. slonbase doesn't use the
+address from Box, Facebook, Linear, Microsoft, Spotify, VK or Yandex, which aren't known to be
+verified, and Instagram, Lark, Planning Center, Strava, Trakt and X give none, so with these:
+
+- The account has no email from the provider. Where `email` is required, as it is by default,
+  the first sign-in has to send one in `createData`, and the new record isn't verified.
+- To use the provider with an account that already exists, verify the account's email, sign in
+  to it, then call `auth-with-oauth2` with its token. Later sign-ins with the provider find the
+  account by that link.
+- Verifying a record removes the provider links made before, and signs it out: an email
+  verification, a password reset or an OTP sign-in does. So after a record made with
+  `createData.email` is verified, sign in to it another way and link the provider again. A
+  password reset gives it a password if `createData` set none.
+
+GitHub's email is read from the account's email list: the public address if it is verified,
+else the verified primary one. That needs the `user:email` scope, which slonbase asks for, or
+for a GitHub App the "Email addresses" account permission. If your app passes its own `scopes`,
+include `user:email`. Without access to the list, the account has no email, as above. If GitHub
+fails to answer for another reason, such as a rate limit, the sign-in fails.
+
+GitLab's email is used when the account is confirmed, and Notion's when Notion says it is
+verified. A self-hosted GitLab with email confirmation turned off marks every account as
+confirmed: use it as a provider only if you trust the addresses in it.
 
 ### GET /api/oauth2-redirect
 
 ### POST /api/oauth2-redirect
 
-Where the provider sends the browser back to during `authWithOAuth2()`. You only register its
+Where the provider sends the browser back to during `authWithOAuth2()` and `auth_with_oauth2()`. You only register its
 address with the provider.
 
 ## Sign in with a one-time password
@@ -196,6 +273,10 @@ The user gets a code by email and types it in. Turn on OTP in the collection's s
 
 ```js
 const { otpId } = await sb.collection("users").requestOTP("ann@example.com");
+```
+
+```py
+otp_id = sb.collection("users").request_otp("ann@example.com")
 ```
 
 ```sh
@@ -211,6 +292,10 @@ curl http://localhost:8090/api/collections/users/request-otp \
 
 ```js
 await sb.collection("users").authWithOTP(otpId, "12345678");
+```
+
+```py
+sb.collection("users").auth_with_otp(otp_id, "12345678")
 ```
 
 ```sh
@@ -273,6 +358,19 @@ try {
 }
 ```
 
+```py
+from slonbase import SlonbaseError
+
+try:
+    sb.collection("users").auth_with_password("ann@example.com", "secret123")
+except SlonbaseError as error:
+    mfa_id = error.response.get("mfaId")
+    if not mfa_id:
+        raise
+    otp_id = sb.collection("users").request_otp("ann@example.com")
+    sb.collection("users").auth_with_otp(otp_id, code_the_user_types, mfa_id=mfa_id)
+```
+
 <!-- /tabs -->
 
 `mfa.rule` limits MFA to some records. It is read against the record signing in (also as
@@ -280,6 +378,11 @@ try {
 request's query, headers and body or with them. So a request value can add the requirement and
 never waive it: `@request.headers.x_trusted != "s3cr"` holds without the header, so it asks for
 the second method even when the header is sent.
+
+A stored `mfa.rule` with a back-relation (`comments_via_user`), which an earlier release could
+save, asks everyone for the second method until you change it. With none to use,
+`slonbase superuser otp <email>` prints a one-time password for a superuser, when one-time
+passwords are on for `_superusers`; otherwise a [migration](../migrations.md) can turn MFA off.
 
 ### Linked accounts
 
@@ -311,6 +414,15 @@ await sb.collection("users").authWithPassword("ann@example.com", "secret123");
 await sb.collection("users").requestEmailChange("ann@new.example.com");
 ```
 
+```py
+sb.collection("users").request_verification("ann@example.com")
+sb.collection("users").request_password_reset("ann@example.com")
+
+# changing the address needs a signed-in user
+sb.collection("users").auth_with_password("ann@example.com", "secret123")
+sb.collection("users").request_email_change("ann@new.example.com")
+```
+
 ```sh
 curl -X POST http://localhost:8090/api/collections/users/request-password-reset \
   -H "Content-Type: application/json" \
@@ -326,6 +438,12 @@ curl -X POST http://localhost:8090/api/collections/users/request-password-reset 
 await sb.collection("users").confirmVerification(token);
 await sb.collection("users").confirmPasswordReset(token, "new-password", "new-password");
 await sb.collection("users").confirmEmailChange(token, "secret123");
+```
+
+```py
+sb.collection("users").confirm_verification(token)
+sb.collection("users").confirm_password_reset(token, "new-password", "new-password")
+sb.collection("users").confirm_email_change(token, "secret123")
 ```
 
 <!-- /tabs -->
@@ -379,6 +497,11 @@ const methods = await sb.collection("users").listAuthMethods();
 console.log(methods.password.enabled, methods.otp.enabled, methods.oauth2.providers);
 ```
 
+```py
+methods = sb.collection("users").list_auth_methods()
+print(methods["password"]["enabled"], methods["otp"]["enabled"], methods["oauth2"]["providers"])
+```
+
 ```sh
 curl http://localhost:8090/api/collections/users/auth-methods
 ```
@@ -412,6 +535,11 @@ await sb.collection("users").authWithPassword("ann@example.com", "secret123");
 await sb.collection("users").revokeTokens(sb.authStore.record.id); // signs this client out too
 ```
 
+```py
+sb.collection("users").auth_with_password("ann@example.com", "secret123")
+sb.collection("users").revoke_tokens(sb.auth_store.record.id)  # signs this client out too
+```
+
 ```sh
 curl -X POST http://localhost:8090/api/collections/users/records/ann000000000001/revoke-tokens \
   -H "Authorization: $TOKEN"
@@ -435,6 +563,12 @@ refreshed. Keep it on a trusted server.
 await sb.collection("_superusers").authWithPassword("admin@example.com", "admin-password");
 const asAnn = await sb.collection("users").impersonate("ann000000000001", 3600);
 await asAnn.collection("posts").getFullList();
+```
+
+```py
+sb.collection("_superusers").auth_with_password("admin@example.com", "admin-password")
+as_ann = sb.collection("users").impersonate("ann000000000001", 3600)
+as_ann.collection("posts").get_full_list()
 ```
 
 <!-- /tabs -->

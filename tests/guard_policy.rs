@@ -292,11 +292,26 @@ async fn what_each_role_and_key_may_request() {
         .service_fn(|_: Request<Body>| async {
             Ok::<_, std::convert::Infallible>("reached".into_response())
         });
+    // the routes the guard knows by name (a list asked for in a body is a read only there):
+    // these go through a router, which says which route a request matched
+    let reached = || axum::routing::any(|| async { "reached" });
+    let routed = axum::Router::new()
+        .route("/api/collections/{collection}/query", reached())
+        .route("/api/collections/{collection}/aggregate", reached())
+        .layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            slonbase::guard::middleware,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            slonbase::http_policy::middleware,
+        ));
 
     // one line for each path and the methods that get the same decisions there
     let lines: Vec<String> = futures_util::stream::iter(paths())
         .map(|path| {
             let router = router.clone();
+            let routed = routed.clone();
             let principals = &principals;
             let superusers_id = &superusers_id;
             async move {
@@ -313,7 +328,12 @@ async fn what_each_role_and_key_may_request() {
                             .header("authorization", format!("Bearer {}", p.token))
                             .body(Body::empty())
                             .unwrap();
-                        let res = router.clone().oneshot(req).await.unwrap();
+                        let listed = uri.starts_with("/api/")
+                            && (uri.ends_with("/query") || uri.ends_with("/aggregate"));
+                        let res = match listed {
+                            true => routed.clone().oneshot(req).await.unwrap(),
+                            false => router.clone().oneshot(req).await.unwrap(),
+                        };
                         let status = res.status();
                         let body = res.into_body().collect().await.unwrap().to_bytes();
                         outcomes.push(outcome(status, &body));

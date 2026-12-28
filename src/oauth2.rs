@@ -1,8 +1,9 @@
 //! OAuth2 providers: presets for common providers and any OpenID Connect provider,
 //! sign-in URLs (with PKCE), the code exchange and fetching the provider's user.
 //!
-//! Only emails the provider reports as verified are used, since an email links the
-//! provider's account to an existing record with that email.
+//! An email links the provider's account to an existing record with that email, so only one
+//! known to be verified is used: the provider says so with the user, only returns such
+//! addresses, or the address is the account's own mailbox. Otherwise it's left out.
 //!
 //! An OpenID Connect provider without a user info URL is read from the `id_token` of the
 //! token response, validated as PocketBase does: its audience and times, and with the
@@ -562,7 +563,6 @@ impl Provider {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string(),
-            email: data.get("email").map(text).unwrap_or_default(),
             access_token: access_token.to_string(),
             refresh_token: data
                 .get("refresh_token")
@@ -699,10 +699,6 @@ impl Provider {
             bail!("the {} account isn't active", self.display_name);
         }
         let mut user = extract(self.kind, &raw);
-        if self.kind == Kind::Vk {
-            // VK sends the (confirmed) address with the token, not with the user
-            user.email = token.email.trim().to_string();
-        }
         if self.kind == Kind::Bitbucket {
             // the emails are separate: use the confirmed primary one (optional)
             let emails_url = format!("{}/emails", self.user_info_url.trim_end_matches('/'));
@@ -748,18 +744,14 @@ impl Provider {
                     .to_string();
             }
         }
-        if self.kind == Kind::Github && user.email.is_empty() {
-            // a private email: ask for the verified primary one (optional)
-            let emails_url = format!("{}/emails", self.user_info_url.trim_end_matches('/'));
-            if let Ok(Value::Array(emails)) =
-                get_json_via(self.client(&emails_url)?, &emails_url, &token.access_token).await
-            {
-                user.email = emails
-                    .iter()
-                    .find(|e| e["primary"] == true && e["verified"] == true)
-                    .and_then(|e| e["email"].as_str())
-                    .unwrap_or_default()
-                    .to_string();
+        if self.kind == Kind::Github {
+            // the user's `email` doesn't say whether it is verified, the emails list does
+            let emails_url = format!(
+                "{}/emails?per_page=100",
+                self.user_info_url.trim_end_matches('/')
+            );
+            if let Some(emails) = self.github_emails(&emails_url, &token.access_token).await? {
+                user.email = github_email(&text(&raw["email"]), &emails);
             }
         }
         if user.id.is_empty() {
@@ -770,6 +762,34 @@ impl Provider {
         user.expiry = token.expiry.clone();
         user.raw = raw;
         Ok(user)
+    }
+
+    /// GitHub's emails list, or `None` if the token may not read it (without the `user:email`
+    /// scope, or a GitHub App's email permission). Any other failure, a rate limit included,
+    /// is an error, so that no account is made without the address it has.
+    async fn github_emails(&self, url: &str, access_token: &str) -> Result<Option<Vec<Value>>> {
+        let response = send_get(self.client(url)?, url, access_token, &[]).await?;
+        let status = response.status();
+        let headers = response.headers();
+        let limited = headers.contains_key("retry-after")
+            || headers
+                .get("x-ratelimit-remaining")
+                .is_some_and(|left| left == "0");
+        let body = read_limited(response, MAX_RESPONSE).await?;
+        // (a secondary rate limit may only say so in the message)
+        let refused = status == reqwest::StatusCode::NOT_FOUND
+            || (status == reqwest::StatusCode::FORBIDDEN
+                && !limited
+                && !String::from_utf8_lossy(&body).contains("rate limit"));
+        if refused {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            bail!("{url} answered {status}");
+        }
+        serde_json::from_slice(&body)
+            .map(Some)
+            .context("invalid JSON response")
     }
 
     /// The claims of a valid `id_token` (`now` in Unix seconds): the audience must include the
@@ -1005,8 +1025,6 @@ impl Jwt {
 pub struct Token {
     /// The OpenID Connect `id_token`, if the provider sent one.
     pub id_token: String,
-    /// The address some providers send with the token (VK) instead of with the user.
-    pub email: String,
     pub access_token: String,
     pub refresh_token: String,
     pub expiry: String,
@@ -1065,6 +1083,26 @@ impl AuthUser {
     }
 }
 
+/// The public email if GitHub's emails list shows it verified, else the primary verified one.
+fn github_email(public: &str, emails: &[Value]) -> String {
+    let verified = || emails.iter().filter(|e| e["verified"] == true);
+    verified()
+        .find(|e| {
+            e["email"]
+                .as_str()
+                .is_some_and(|a| a.eq_ignore_ascii_case(public.trim()))
+        })
+        .map(|_| public)
+        .or_else(|| {
+            verified()
+                .find(|e| e["primary"] == true)
+                .and_then(|e| e["email"].as_str())
+        })
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
 fn text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
@@ -1108,8 +1146,12 @@ fn extract(kind: Kind, raw: &Value) -> AuthUser {
                 }],
             );
             user.avatar_url = text(&raw["avatar_url"]);
-            // both only return confirmed emails here
-            user.email = text(&raw["email"]);
+            // GitHub's email comes from a second request (see `Provider::user`). GitLab says
+            // when the account was confirmed (but with confirmation turned off, it marks
+            // every account so)
+            if kind == Kind::Gitlab && !text(&raw["confirmed_at"]).is_empty() {
+                user.email = text(&raw["email"]);
+            }
         }
         Kind::Discord => {
             user.id = text(&raw["id"]);
@@ -1138,8 +1180,7 @@ fn extract(kind: Kind, raw: &Value) -> AuthUser {
             user.id = text(&raw["id"]);
             user.name = text(&raw["name"]);
             user.avatar_url = text(&raw["picture"]["data"]["url"]);
-            // Facebook only returns confirmed emails
-            user.email = text(&raw["email"]);
+            // Facebook doesn't say whether `email` is verified, so it isn't used
         }
         Kind::Bitbucket => {
             // the email comes from a second request (see `Provider::user`)
@@ -1195,8 +1236,7 @@ fn extract(kind: Kind, raw: &Value) -> AuthUser {
             user.id = text(&raw["id"]);
             user.name = text(&raw["name"]);
             user.avatar_url = text(&raw["avatar_url"]);
-            // Box only authorizes accounts with a verified email
-            user.email = text(&raw["login"]);
+            // Box doesn't say whether `login` is verified, so it isn't used
         }
         Kind::Gitea | Kind::Gitee => {
             // the email comes from a second request (see `Provider::user`)
@@ -1224,12 +1264,11 @@ fn extract(kind: Kind, raw: &Value) -> AuthUser {
             user.avatar_url = text(&data["avatar_url"]);
         }
         Kind::Linear => {
-            // Linear accounts sign in with their email, so it's verified
+            // Linear doesn't say whether `email` is verified, so it isn't used
             let viewer = &raw["data"]["viewer"];
             user.id = text(&viewer["id"]);
             user.name = text(&viewer["name"]);
             user.username = text(&viewer["displayName"]);
-            user.email = text(&viewer["email"]);
             user.avatar_url = text(&viewer["avatarUrl"]);
         }
         Kind::Livechat => {
@@ -1259,12 +1298,14 @@ fn extract(kind: Kind, raw: &Value) -> AuthUser {
             }
         }
         Kind::Notion => {
-            // the workspace's owner, who signed in with their email
+            // the workspace's owner
             let owner = &raw["bot"]["owner"]["user"];
             user.id = text(&owner["id"]);
             user.name = text(&owner["name"]);
             user.avatar_url = text(&owner["avatar_url"]);
-            user.email = text(&owner["person"]["email"]);
+            if is_true(&owner["person"]["email_verified"]) {
+                user.email = text(&owner["person"]["email"]);
+            }
         }
         Kind::PlanningCenter => {
             let data = &raw["data"];
@@ -1302,6 +1343,7 @@ fn extract(kind: Kind, raw: &Value) -> AuthUser {
             }
         }
         Kind::Vk => {
+            // the address VK sends with the token isn't known to be verified, so isn't used
             // `{"response": [{"id": 1, "first_name", "last_name", "screen_name", "photo_max"}]}`
             let u = &raw["response"][0];
             user.id = text(&u["id"]);
@@ -1312,11 +1354,10 @@ fn extract(kind: Kind, raw: &Value) -> AuthUser {
             user.avatar_url = text(&u["photo_max"]);
         }
         Kind::Yandex => {
-            // Yandex's addresses are its own
+            // Yandex doesn't say whether `default_email` is verified, so it isn't used
             user.id = text(&raw["id"]);
             user.name = text(&raw["real_name"]);
             user.username = text(&raw["login"]);
-            user.email = text(&raw["default_email"]);
             let avatar = text(&raw["default_avatar_id"]);
             if !avatar.is_empty() && !is_true(&raw["is_avatar_empty"]) {
                 user.avatar_url =
@@ -1369,12 +1410,13 @@ async fn post_json(
     serde_json::from_slice(&body).context("invalid JSON response")
 }
 
-async fn get_json_with_via(
+/// GETs a URL that answers JSON, with the access token if there's one.
+async fn send_get(
     client: &reqwest::Client,
     url: &str,
     access_token: &str,
     headers: &[(&str, &str)],
-) -> Result<Value> {
+) -> Result<reqwest::Response> {
     let mut request = client
         .get(url)
         .timeout(TIMEOUT)
@@ -1385,7 +1427,16 @@ async fn get_json_with_via(
     if !access_token.is_empty() {
         request = request.bearer_auth(access_token);
     }
-    let response = request.send().await.context("request failed")?;
+    request.send().await.context("request failed")
+}
+
+async fn get_json_with_via(
+    client: &reqwest::Client,
+    url: &str,
+    access_token: &str,
+    headers: &[(&str, &str)],
+) -> Result<Value> {
+    let response = send_get(client, url, access_token, headers).await?;
     let status = response.status();
     let body = read_limited(response, MAX_RESPONSE).await?;
     if !status.is_success() {
@@ -1679,7 +1730,6 @@ mod tests {
         let (base, hits) = redirecting_server().await;
         let token = Token {
             id_token: String::new(),
-            email: String::new(),
             access_token: "at".into(),
             refresh_token: String::new(),
             expiry: String::new(),
@@ -2036,6 +2086,29 @@ mod tests {
     }
 
     #[test]
+    fn takes_only_emails_reported_as_verified() {
+        let gitlab = |confirmed_at: Value| {
+            json!({ "id": 1, "username": "gl", "email": "g@x.com",
+                    "confirmed_at": confirmed_at })
+        };
+        let confirmed = gitlab(json!("2012-05-23T09:05:22Z"));
+        assert_eq!(extract(Kind::Gitlab, &confirmed).email, "g@x.com");
+        for unconfirmed in [Value::Null, json!("")] {
+            assert_eq!(extract(Kind::Gitlab, &gitlab(unconfirmed)).email, "");
+        }
+        assert_eq!(
+            extract(Kind::Gitlab, &json!({ "id": 1, "email": "g@x.com" })).email,
+            ""
+        );
+
+        let user = extract(
+            Kind::Facebook,
+            &json!({ "id": "f1", "name": "Fa", "email": "f@x.com" }),
+        );
+        assert_eq!((user.id.as_str(), user.email.as_str()), ("f1", ""));
+    }
+
+    #[test]
     fn extracts_the_parity_presets() {
         let user = extract(
             Kind::Vk,
@@ -2059,7 +2132,7 @@ mod tests {
                 "https://sun.userapi.com/x.jpg",
                 ""
             ),
-            "the email comes with the token"
+            "VK's address isn't used"
         );
         assert!(extract(Kind::Vk, &json!({ "response": [] })).id.is_empty());
         assert!(!Kind::Vk.pkce(), "VK rejects PKCE parameters");
@@ -2068,7 +2141,7 @@ mod tests {
             Kind::Box,
             &json!({ "id": "b1", "name": "Bo", "login": "b@x.com", "status": "active" }),
         );
-        assert_eq!((user.id.as_str(), user.email.as_str()), ("b1", "b@x.com"));
+        assert_eq!((user.id.as_str(), user.email.as_str()), ("b1", ""));
 
         let user = extract(
             Kind::Gitea,
@@ -2098,7 +2171,7 @@ mod tests {
                 user.username.as_str(),
                 user.email.as_str()
             ),
-            ("l1", "li", "l@x.com")
+            ("l1", "li", "")
         );
 
         let livechat = |verified: bool| json!({ "account_id": "c1", "name": "Lc", "email": "c@x.com", "email_verified": verified });
@@ -2123,12 +2196,19 @@ mod tests {
         assert_eq!(extract(Kind::Monday, &monday(false)).email, "");
         assert_eq!(extract(Kind::Monday, &monday(true)).id, "9");
 
-        let user = extract(
-            Kind::Notion,
-            &json!({ "bot": { "owner": { "user": { "id": "n1", "name": "No",
-                "person": { "email": "n@x.com" } } } } }),
-        );
+        let notion = |person: Value| {
+            json!({ "bot": { "owner": { "user": { "id": "n1", "name": "No",
+                "person": person } } } })
+        };
+        let verified = notion(json!({ "email": "n@x.com", "email_verified": true }));
+        let user = extract(Kind::Notion, &verified);
         assert_eq!((user.id.as_str(), user.email.as_str()), ("n1", "n@x.com"));
+        for person in [
+            json!({ "email": "n@x.com", "email_verified": false }),
+            json!({ "email": "n@x.com" }),
+        ] {
+            assert_eq!(extract(Kind::Notion, &notion(person)).email, "");
+        }
 
         let user = extract(
             Kind::Strava,
@@ -2162,7 +2242,7 @@ mod tests {
             &json!({ "id": "y1", "login": "ya", "real_name": "Ya", "default_email": "y@ya.ru",
                      "default_avatar_id": "abc", "is_avatar_empty": false }),
         );
-        assert_eq!(user.email, "y@ya.ru");
+        assert_eq!(user.email, "");
         assert_eq!(
             user.avatar_url,
             "https://avatars.yandex.net/get-yapic/abc/islands-200"

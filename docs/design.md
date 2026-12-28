@@ -31,7 +31,7 @@ PocketBase's SQL is written for SQLite throughout (JSON functions, `PRAGMA`s, `s
 `core/base.go` changed in 41 commits between mid-2024 and late 2026). A fork that edits them
 falls behind quickly. [thewandererbg/pgbase](https://github.com/thewandererbg/pgbase), a direct
 PocketBase-on-PostgreSQL fork, is an example: it is still based on PocketBase 0.27 while upstream
-is at 0.40.
+is at 0.43.
 
 Building fresh lets the design use PostgreSQL properly instead of emulating SQLite.
 
@@ -145,10 +145,10 @@ values converts the column in place. Changing a field's type is rejected, as in 
 Before validating a change, the registry is reloaded from the database, so changes made by
 other instances are seen.
 
-**Indexes** are accepted as PocketBase `CREATE INDEX` strings but parsed into a strict subset
-(plain column lists). The SQL that runs is regenerated with quoted identifiers, never passed
-through. Expressions and `COLLATE` are rejected for now; partial indexes (`WHERE`) are accepted
-(see the [API guide](api/fields.md)).
+**Indexes** are accepted as PocketBase `CREATE INDEX` strings but parsed into a strict subset:
+columns, a few expressions, index methods such as `gin`, operator classes, `COLLATE NOCASE`,
+`INCLUDE` and conditions (`WHERE`), listed in the [API guide](api/fields.md#indexes). The SQL that
+runs is regenerated with quoted identifiers, never passed through.
 
 **Filters and rules** are parsed once into an AST and compiled per request into parameterized
 SQL. All values are bound as `text` parameters with explicit casts, never inlined. SQLite (and so
@@ -314,14 +314,16 @@ it's off by default there and no verifier is sent.
   provider's email, else a new one.
 - **Only verified emails are used**, since an email links the provider account to an existing
   record: OIDC/Google need `email_verified`, Discord `verified`, Patreon `is_email_verified`,
-  Kakao `is_email_valid` and `is_email_verified`; GitHub falls back to the verified primary
-  email and Bitbucket asks for the confirmed primary one; Twitch returns only verified emails.
-  Microsoft's `mail` and Spotify's `email` aren't verified, so they're ignored, and X gives
-  none. Gitea and Gitee ask for the verified primary email; LiveChat needs `email_verified`,
-  monday.com `is_verified` and WakaTime `is_email_confirmed`. Box, Linear, mailcow, Notion
-  and Yandex only have addresses their users signed in with, so theirs are used; Strava, Trakt,
-  Instagram, Lark and Planning Center give none. Bitbucket, Box, Linear, monday.com, mailcow
-  and Planning Center accounts that aren't active can't sign in.
+  Kakao `is_email_valid` and `is_email_verified`; GitHub asks for the emails list and takes the
+  public email if it is verified there, else the verified primary one (none if the list may not be
+  read, and the sign-in fails if the request fails otherwise); Bitbucket asks for the
+  confirmed primary one; Twitch returns only verified emails.
+  GitLab needs `confirmed_at` and Notion `email_verified`. Gitea and Gitee ask for the verified
+  primary email; LiveChat needs `email_verified`, monday.com `is_verified` and WakaTime
+  `is_email_confirmed`. A mailcow account's email is its own mailbox. Box, Facebook, Linear,
+  Microsoft, Spotify, VK and Yandex addresses aren't known to be verified, so they're ignored;
+  Strava, Trakt, Instagram, Lark, Planning Center and X give none. Bitbucket, Box, Linear,
+  monday.com, mailcow and Planning Center accounts that aren't active can't sign in.
 - An existing **unverified** record with the provider's email may belong to someone who signed up
   with an address they don't own: unless it's the signed-in record, its password is replaced
   with a random one and its token key rotated (signing out every session) before it's marked
@@ -375,8 +377,8 @@ the unlogged `_slonbase.oauth2_names` table (migration 13), and the sign-in with
 takes it. It's in PostgreSQL rather than memory because the redirect and the sign-in may reach
 different instances. The client secret Apple wants is a signed JWT: see the generator below.
 
-VK came in 1.9: its email comes with the token response rather than its user API, so the
-token response is kept for the user step. `oidc` covers the providers that speak OpenID Connect.
+VK came in 1.9. It sends an address with the token response, which isn't used; the `email`
+scope is still asked for, as PocketBase does. `oidc` covers the providers that speak OpenID Connect.
 
 ### Phase 3: realtime and multi-instance sync
 
@@ -525,6 +527,9 @@ over the related tables, never JOINs, so they can't duplicate rows or skew count
   parameter (a JSON array for multiple relations), and then join like a record's path. A guest,
   or a caller whose collection doesn't have the field, gets null. When a rule is saved there is
   no caller, so the path is compiled against every auth collection that has the field.
+- Back-relations are not supported in filters and rules, and are refused rather than read as a
+  missing value: a rule that uses one can't be saved, and one stored by an earlier release
+  refuses what it is for (a `manageRule` lets nobody manage).
 - The related collections' API rules don't apply (as in PocketBase), but their hidden fields stay
   hidden from non-superusers, and secrets are never reachable.
 - Rules that use paths are validated against the related collections when saved.
@@ -1458,8 +1463,8 @@ test files; how and when they run is in [the CI workflow](../.github/workflows/c
 
 ## Roadmap
 
-Where help is welcome, with the open issues by area: the [roadmap](../ROADMAP.md). The plan
-slonbase has followed so far, up to what comes next:
+What comes next, and where help is welcome: the [roadmap](../ROADMAP.md). What has been built so
+far, in order:
 
 0. **Foundation** (done): server, config, setup mode and wizard, system migrations, packaging,
    CI and releases.
@@ -1538,5 +1543,8 @@ slonbase has followed so far, up to what comes next:
     record changes, email templates and signed webhooks; time, memory and network limits for
     hooks; types and a development mode for hook authors; a two-level Data page and a Health
     page per instance; experimental macOS and Windows archives.
-27. **Next:** the differential runner over file uploads and realtime events, and the remaining
-    per-request overhead on lists.
+27. **2.8** (done): data beyond plain fields ([places, vectors, time series, materialized views
+    and bulk import](api/data.md)); record history, aggregates, upserts, cursor pages and
+    full-text search; generated fields, exact numbers and constraints; custom realtime topics;
+    PostgreSQL 15 as the oldest version. Its patch releases carry the fixes of a review of the
+    whole code (2.8.2 and 2.8.3), and an API reference and illustrated guides (2.8.4).

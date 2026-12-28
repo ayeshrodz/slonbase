@@ -25,13 +25,18 @@ const out = path.resolve((!testing && process.argv[2]) || "site-out/docs");
 // be in a folder, as "api/records"), and its address under /docs/.
 const SECTIONS = [
   { title: "Get started", pages: ["quickstart", "installation"] },
-  { title: "Build your app", pages: ["web-app"] },
+  { title: "Build your app", pages: ["web-app", "realtime-api"] },
+  { title: "SDKs", pages: ["sdks", "sdks/javascript", "sdks/python"] },
   { title: "API reference", pages: ["api", "api/records", "api/filtering", "api/auth", "api/files", "api/realtime", "api/collections", "api/fields", "api/data", "api/operations"] },
   { title: "Extend the server", pages: ["extending", "automations", "migrations", "rust"] },
   { title: "Operate", pages: ["configuration", "deployment", "scaling", "platforms", "cli", "dashboard", "projects"] },
-  { title: "About", folded: true, pages: ["about", "features", "demo", "slonbase-and-pocketbase", "migrating-from-pocketbase", "slonbase-vs-postgrest", "benchmarks", "design", "security", "security-review", "stability", "changelog", "licensing", "privacy"] },
+  { title: "Compare", pages: ["slonbase-and-pocketbase", "migrating-from-pocketbase", "slonbase-vs-supabase", "slonbase-vs-firebase", "slonbase-vs-appwrite", "slonbase-vs-postgrest", "benchmarks"] },
+  { title: "About", folded: true, pages: ["about", "features", "demo", "design", "security", "security-review", "stability", "changelog", "licensing", "privacy"] },
 ];
 const SHORT = {
+  sdks: "Overview",
+  "sdks/javascript": "JavaScript",
+  "sdks/python": "Python",
   about: "About",
   features: "Features",
   demo: "Live demo",
@@ -39,8 +44,12 @@ const SHORT = {
   privacy: "Privacy",
   quickstart: "Quickstart",
   "web-app": "Web app guide",
+  "realtime-api": "Realtime API guide",
   "slonbase-and-pocketbase": "slonbase and PocketBase",
-  "slonbase-vs-postgrest": "vs PostgREST",
+  "slonbase-vs-supabase": "slonbase vs Supabase",
+  "slonbase-vs-firebase": "slonbase vs Firebase",
+  "slonbase-vs-appwrite": "slonbase vs Appwrite",
+  "slonbase-vs-postgrest": "slonbase vs PostgREST",
   benchmarks: "Benchmarks",
   installation: "Installation",
   configuration: "Configuration",
@@ -72,6 +81,9 @@ const SHORT = {
   changelog: "Changelog",
 };
 const BLURB = {
+  sdks: "slonbase's client libraries for JavaScript and Python: what each has, and the other clients that work.",
+  "sdks/javascript": "Install and use the slonbase JavaScript SDK: sign-in, records, files, realtime, errors and TypeScript types.",
+  "sdks/python": "Install and use the slonbase Python SDK: sign-in, records, files, realtime and errors, blocking or with asyncio.",
   about: "What slonbase is, who it is for, what it is not, and who builds it.",
   licensing: "slonbase is licensed under Apache 2.0: what you can do, the trademark policy, the contributor agreement and what stays free.",
   privacy: "What slonbase collects (nothing) and how this website counts visits, with consent.",
@@ -79,18 +91,22 @@ const BLURB = {
   demo: "Try the slonbase dashboard in your browser, with the demo sign-in, what you can do there and what the demo switches off.",
   "web-app": "Build a task app with slonbase's JavaScript SDK: sign-up, API rules, protected files and live updates, in three files.",
   quickstart: "From a bare Linux server to a working backend with an API, sign-in and realtime in five minutes.",
-  "slonbase-and-pocketbase": "What slonbase and PocketBase share, how they differ, and which to choose.",
+  "realtime-api": "Make a PostgreSQL table, get a REST API for it, and see every change live in the browser, also when it is made in SQL.",
+  "slonbase-and-pocketbase": "Like PocketBase, but want PostgreSQL instead of SQLite? What slonbase and PocketBase share, how they differ and how to move an app.",
+  "slonbase-vs-supabase": "slonbase and self-hosted Supabase side by side: what you run, memory, projects, access rules, sign-in and realtime, and which to choose.",
+  "slonbase-vs-firebase": "An open-source, self-hosted Firebase alternative on PostgreSQL: how slonbase and Firebase differ in data, rules, cost and offline use.",
+  "slonbase-vs-appwrite": "slonbase and self-hosted Appwrite side by side: what you run, the database, permissions, functions and projects, and which to choose.",
   "slonbase-vs-postgrest": "A whole backend platform against a lean REST layer, with measured differences.",
   benchmarks: "Throughput, latency and footprint against PocketBase and PostgREST, with the method and caveats.",
-  installation: "Install slonbase on Linux with one command, or with Docker, .deb and .rpm packages, a plain binary or the experimental macOS and Windows archives, then do the first-run setup and upgrade.",
+  installation: "Install slonbase on Linux with one command, or with Docker, .deb and .rpm packages, a binary, or the experimental macOS and Windows builds.",
   dashboard: "A guide to the admin dashboard: each page, the command palette, the SQL console, settings, roles and API keys.",
   configuration: "Every slonbase server option, environment variable and application setting: database, storage, backups, mail, logs, rate limits and security.",
   deployment: "Run slonbase in production: TLS and reverse proxies, several instances behind a load balancer, PostgreSQL tuning, backups and monitoring.",
-  scaling: "Run several slonbase instances and projects: five tested deployment layouts with diagrams, the PostgreSQL connection budget, PgBouncer, sessions and sign-out across instances, upgrades and limits.",
+  scaling: "Run several slonbase instances and projects: five tested layouts with diagrams, the PostgreSQL connection budget, PgBouncer, upgrades and limits.",
   platforms: "Deploy slonbase on Render, Railway, Fly.io, Coolify and Dokploy, step by step, with a PostgreSQL database for each.",
   cli: "Every command and option of the slonbase binary, with what to pass on a package install.",
   api: "The slonbase REST and realtime API: collections, records, sign-in, filters and rules, files, batch requests and realtime subscriptions.",
-  "api/records": "The records API: list and search, view, create, update, delete, upsert, batch, aggregates and history, with examples in JavaScript and curl.",
+  "api/records": "The records API: list and search, view, create, update, delete, upsert, batch, aggregates and history, with examples in JavaScript, Python and curl.",
   "api/filtering": "The filter and API rule language: operators, fields, dates, functions, sorting, expanding relations and choosing fields.",
   "api/auth": "Register and sign in users with a password, OAuth2 or a one-time password, keep them signed in, verify emails, reset passwords and revoke sessions.",
   "api/files": "Upload files with records, show them with URLs and thumbnails, and protect them with file tokens.",
@@ -101,7 +117,7 @@ const BLURB = {
   "api/operations": "Settings, roles and API keys, scheduled jobs, automations, email templates, the SQL console, health and projects through the API.",
   extending: "Extend slonbase with JavaScript hooks, routes and cron jobs, and a query builder, with no build step.",
   rust: "Embed slonbase in your own Rust program: native hooks, routes and cron jobs, and the records API of the library.",
-  automations: "Automations of up to 20 steps that run on a schedule or when a record changes: find records, conditions, email templates, signed webhooks and your own hook functions.",
+  automations: "Automations that run on a schedule or when a record changes: find records, check conditions, send email templates and signed webhooks, call your functions.",
   migrations: "Manage schema changes as code with slonbase migrations in JavaScript, each in a transaction, applied on start with automigrate.",
   projects: "Run several isolated backends from one slonbase installation, each with its own users, collections, settings and PostgreSQL database.",
   "migrating-from-pocketbase": "Move a PocketBase app to slonbase and PostgreSQL: import the data with password hashes, keep your hooks and SDKs, and what differs.",
@@ -112,29 +128,46 @@ const BLURB = {
   changelog: "Every slonbase release and what changed in it, with upgrade notes for each version.",
 };
 
-// titles that say what the page is about, for search results (the others are "<title> · slonbase docs")
+// titles that say what the page is about, for search results
 const SEO_TITLE = {
+  sdks: "slonbase SDKs for JavaScript and Python",
+  "sdks/javascript": "slonbase JavaScript and TypeScript SDK",
+  "sdks/python": "slonbase Python SDK",
   about: "About slonbase: an open-source backend platform on PostgreSQL",
   licensing: "slonbase license: Apache 2.0, free to use, modify and host",
-  privacy: "slonbase privacy: no telemetry in the software, consent-based analytics on the website",
-  features: "slonbase features: API, auth, realtime, files and a dashboard on PostgreSQL",
+  privacy: "slonbase privacy: no telemetry, and analytics only with consent",
+  features: "slonbase features: API, auth, realtime and files on PostgreSQL",
   demo: "slonbase live demo: try the dashboard in your browser",
   quickstart: "Quickstart: a self-hosted backend on PostgreSQL in five minutes",
-  "slonbase-and-pocketbase": "slonbase and PocketBase: how they differ",
+  "realtime-api": "Build a REST and realtime API on PostgreSQL",
+  "web-app": "Build a web app with sign-in, files and live updates",
+  "api/records": "Records API: list, search, create and update · slonbase",
+  "api/filtering": "Filters and access rules for the REST API · slonbase",
+  "api/auth": "Authentication API: passwords, OAuth2, OTP, MFA · slonbase",
+  "api/files": "File upload and storage API · slonbase",
+  "api/realtime": "Realtime API: subscribe to PostgreSQL changes · slonbase",
+  "api/collections": "Collections API: create and change tables · slonbase",
+  "api/fields": "Field types, views and indexes on PostgreSQL · slonbase",
+  "api/data": "Vector search, PostGIS and time series API · slonbase",
+  "api/operations": "Operations API: settings, jobs, keys and logs · slonbase",
+  "slonbase-and-pocketbase": "PocketBase alternative on PostgreSQL: slonbase compared",
+  "slonbase-vs-supabase": "slonbase vs Supabase: self-hosted backends on PostgreSQL",
+  "slonbase-vs-firebase": "slonbase vs Firebase: an open-source, self-hosted alternative",
+  "slonbase-vs-appwrite": "slonbase vs Appwrite: self-hosted backends compared",
   "slonbase-vs-postgrest": "slonbase vs PostgREST: a backend platform or a REST layer",
   benchmarks: "slonbase benchmarks against PocketBase and PostgREST",
   "migrating-from-pocketbase": "Migrate from PocketBase to PostgreSQL with slonbase",
-  installation: "Install slonbase: Linux, Docker, packages, binaries, macOS and Windows",
-  configuration: "slonbase configuration: options, environment variables and settings",
+  installation: "Install slonbase on Linux, Docker, macOS or Windows",
+  configuration: "slonbase configuration: options, variables and settings",
   dashboard: "The slonbase dashboard: a guide to the admin interface",
   deployment: "Run slonbase in production: TLS, proxies, scaling and backups",
-  scaling: "Scale slonbase: several instances, projects and PostgreSQL servers, PgBouncer and connections",
+  scaling: "Scale slonbase: several instances, PgBouncer and connections",
   platforms: "Deploy slonbase on Render, Railway, Fly.io, Coolify and Dokploy",
   cli: "Command line reference: every slonbase command and option",
   api: "slonbase API reference: REST, filters, auth, files and realtime",
   extending: "Extend slonbase with JavaScript hooks, routes and cron jobs",
-  rust: "slonbase as a Rust library: embed it with native hooks, routes and cron jobs",
-  automations: "slonbase automations: scheduled and record-triggered workflows, email templates and signed webhooks",
+  rust: "slonbase as a Rust library: native hooks, routes and cron jobs",
+  automations: "slonbase automations: workflows, email and signed webhooks",
   migrations: "slonbase migrations: schema changes as code",
   stability: "slonbase stability promise and versioning",
   design: "How slonbase works: design notes and roadmap",
@@ -156,13 +189,17 @@ const version = /^version = "([^"]+)"/m.exec(fs.readFileSync(path.join(ROOT, "Ca
 const order = SECTIONS.flatMap((s) => s.pages);
 {
   // every guide in docs/ is listed above, with a short title and a description: a page missing
-  // here would silently not be published (its links would leave the site for GitHub)
+  // here would silently not be published (its links would leave the site for GitHub).
+  // docs/plans/ holds release plans, which are read in the repository and not on the site
   const listed = new Set(order);
-  const missing = fs.readdirSync(path.join(ROOT, "docs"), { recursive: true }).map((f) => f.split(path.sep).join("/")).filter((f) => f.endsWith(".md")).map((f) => f.slice(0, -3)).filter((slug) => !listed.has(slug));
-  const undescribed = order.filter((slug) => !SHORT[slug] || !BLURB[slug]);
-  if (missing.length || undescribed.length) {
+  const missing = fs.readdirSync(path.join(ROOT, "docs"), { recursive: true }).map((f) => f.split(path.sep).join("/")).filter((f) => f.endsWith(".md") && !f.startsWith("plans/")).map((f) => f.slice(0, -3)).filter((slug) => !listed.has(slug));
+  const undescribed = order.filter((slug) => !SHORT[slug] || !BLURB[slug] || !SEO_TITLE[slug]);
+  // search results cut longer ones short
+  const long = order.filter((slug) => (SEO_TITLE[slug] || "").length > 65 || (BLURB[slug] || "").length > 160);
+  if (missing.length || undescribed.length || long.length) {
     if (missing.length) console.error(`docs/ pages not listed in SECTIONS: ${missing.join(", ")}`);
-    if (undescribed.length) console.error(`pages without a SHORT title or a BLURB: ${undescribed.join(", ")}`);
+    if (undescribed.length) console.error(`pages without a SHORT title, a BLURB or a SEO_TITLE: ${undescribed.join(", ")}`);
+    if (long.length) console.error(`pages with a SEO_TITLE over 65 characters or a BLURB over 160: ${long.join(", ")}`);
     process.exit(1);
   }
 }
@@ -219,6 +256,7 @@ function rewriteLink(href, fromSlug) {
 
 const KEYWORDS = {
   js: "const let var function return if else for while of in new await async try catch throw class extends import export from default true false null undefined this typeof",
+  py: "and as assert async await break class continue def del elif else except finally for from global if import in is lambda not or pass raise return try while with yield True False None",
   rust: "fn let mut pub use mod struct enum impl trait for in if else match return async await move where self Self crate true false Some None Ok Err",
   sql: "select from where insert into values update set delete create table index unique on and or not null primary key references default alter drop as join left order by limit returning begin commit",
   sh: "sudo cd export echo if then fi for do done in",
@@ -226,14 +264,14 @@ const KEYWORDS = {
   json: "true false null",
   nginx: "server listen location proxy_pass proxy_set_header proxy_http_version proxy_buffering proxy_read_timeout return",
 };
-const ALIASES = { javascript: "js", ts: "js", bash: "sh", shell: "sh", console: "sh", zsh: "sh" };
+const ALIASES = { javascript: "js", ts: "js", python: "py", bash: "sh", shell: "sh", console: "sh", zsh: "sh" };
 
 // a small tokenizer: comments, strings, numbers, keywords, keys and curl's words, enough to make
 // examples readable
 function highlight(code, lang) {
   lang = ALIASES[lang] || lang;
   const words = new Set((KEYWORDS[lang] || "").split(" ").filter(Boolean));
-  const comment = { js: /\/\/[^\n]*|\/\*[\s\S]*?\*\//y, rust: /\/\/[^\n]*/y, sql: /--[^\n]*/y, sh: /#[^\n]*/y, toml: /#[^\n]*/y, nginx: /#[^\n]*/y }[lang];
+  const comment = { js: /\/\/[^\n]*|\/\*[\s\S]*?\*\//y, rust: /\/\/[^\n]*/y, py: /#[^\n]*/y, sql: /--[^\n]*/y, sh: /#[^\n]*/y, toml: /#[^\n]*/y, nginx: /#[^\n]*/y }[lang];
   if (!comment && !words.size) return escape(code);
   const string = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/y;
   const number = /\b\d[\d_.]*\b/y;
@@ -313,7 +351,7 @@ function themedImage(href, slug, alt, title) {
 const STATUS = { 200: "OK", 204: "No Content", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 429: "Too Many Requests" };
 
 // the tab of a code block among `<!-- tabs -->`: what follows the language, else its name
-const LABELS = { js: "JavaScript", ts: "TypeScript", sh: "curl", json: "JSON", sql: "SQL", rust: "Rust", dart: "Dart" };
+const LABELS = { js: "JavaScript", ts: "TypeScript", py: "Python", sh: "curl", json: "JSON", sql: "SQL", rust: "Rust", dart: "Dart" };
 
 function render(slug, md = fs.readFileSync(path.join(ROOT, source(slug)), "utf8")) {
   let open = 0;
@@ -549,6 +587,9 @@ if (testing) {
   SHORT["api/records"] = "Records";
 
   const tabs = render("api/records", "<!-- tabs -->\n\n```js\n1\n```\n\n```sh\n2\n```\n\n```json 200\n{}\n```\n\n<!-- /tabs -->\n").body;
+  const python = render("api/records", "<!-- tabs -->\n\n```js\n1\n```\n\n```py\nif x is None:  # why\n```\n\n<!-- /tabs -->\n").body;
+  assert.match(python, /data-label="Python"/);
+  assert.match(python, /<span class="k">None<\/span>[\s\S]*<span class="c"># why<\/span>/);
   assert.match(tabs, /^<div class="tabs">[\s\S]*data-label="JavaScript"[\s\S]*data-label="curl"[\s\S]*data-label="200"[\s\S]*<\/div>\n$/);
   assert.throws(() => render("api/records", "<!-- tabs -->\n\ntext\n"), /pair up/);
   assert.doesNotMatch(render("api/records", "```html\n<!-- tabs -->\n```\n").body, /class="tabs"/);
@@ -714,7 +755,7 @@ if (path.basename(out) === "docs") {
   );
 
   const SUMMARY =
-    "slonbase is an open-source backend platform on PostgreSQL: one Rust binary with a REST and realtime API, authentication with roles, file storage, JavaScript hooks and an admin dashboard that manages many projects. It is self-hosted, Apache-2.0-licensed, scales across several instances on one database, has its own JavaScript SDK (github.com/slonbase/js-sdk) and works with the PocketBase SDKs. It is an independent project (not a fork of PocketBase) built and maintained by Ayesh Rodrigo.";
+    "slonbase is an open-source backend platform on PostgreSQL: one Rust binary with a REST and realtime API, authentication with roles, file storage, JavaScript hooks and an admin dashboard that manages many projects. It is self-hosted, Apache-2.0-licensed, scales across several instances on one database, has its own SDKs for JavaScript (github.com/slonbase/js-sdk) and Python (github.com/slonbase/python-sdk) and works with the PocketBase SDKs. It is an independent project (not a fork of PocketBase) built and maintained by Ayesh Rodrigo.";
   const optional = new Set(["design", "security-review", "changelog"]);
   const line = (slug) => `- [${SHORT[slug]}](${SITE}/docs/${slug}.md): ${BLURB[slug]}`;
   const groups = SECTIONS.map((g) => ({ title: g.title, pages: g.pages.filter((p) => !optional.has(p)) })).filter((g) => g.pages.length);

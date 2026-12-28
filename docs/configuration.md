@@ -68,6 +68,7 @@ file, and then the defaults.
 | `project create --connect` | `SLONBASE_PROJECT_DATABASE_URL` | | none: the existing database a new project uses |
 | `serve --setup-token` | `SLONBASE_SETUP_TOKEN` | | random |
 | `setup --email`, `--password` | `SLONBASE_SUPERUSER_EMAIL`, `SLONBASE_SUPERUSER_PASSWORD` | | required by `setup` (the password is better in the environment) |
+| `setup` | `SLONBASE_SETUP_DATABASE_URL` | | none: the database URL that `setup` uses and saves to the config file ([details](cli.md#setup)) |
 | `rekey --to` | `SLONBASE_NEW_ENCRYPTION_KEY` | | none (removes the encryption) |
 
 Settings with no flag or environment variable are set in the config file only.
@@ -232,7 +233,8 @@ database too; see [logs](#logs).
 
 - **A login of its own** (`--sql-console-url`, `SLONBASE_SQL_CONSOLE_URL`): a connection URL for
   a PostgreSQL login that has only the privileges the console should have (create it as above
-  with `LOGIN PASSWORD '...'`, without the `GRANT ... TO slonbase`). The console's statements,
+  with `LOGIN`, without the `GRANT ... TO slonbase`, and set its password with psql's
+  `\password`). The console's statements,
   and the checks of a view's query (`dry-run-view`, creating or changing a view), then run on
   connections of that login, two at most. A statement can't leave it: unlike `SET ROLE`,
   `RESET ROLE` and `set_config('role', ...)` have nothing to switch back to. This is the setting
@@ -339,8 +341,10 @@ bcrypt. (A bcrypt hash of a password longer than 71 bytes stays bcrypt until the
 changed or reset, because bcrypt reads only 72 bytes; see [security](security.md).) Argon2id
 makes guessing a stolen hash slow on GPUs, which bcrypt's 4 KiB of memory doesn't: with the
 default cost (19 MiB, 2 passes, 1 lane) a sign-in takes less CPU than bcrypt
-cost 10 but holds 19 MiB for its duration, and at most one sign-in per CPU hashes at a time, the
-rest wait, so a burst of logins runs at most that many at once, each using the memory its own
+cost 10 but holds 19 MiB for its duration. With either setting at most one hash per CPU is
+computed at a time (and one more for a superuser's sign-in), one-time passwords' included, the
+rest wait, and a request that has waited 5 seconds is answered `503` with `Retry-After`, its password unchecked and not counted as a failed
+sign-in. So a burst of logins runs at most that many at once, each using the memory its own
 hash asks for (one stored by someone else, or written under a higher setting, may ask for up to 256 MiB). `argon2_memory_mib`
 times `argon2_iterations` can't exceed 1024 (256 MiB for 4 passes), the most a hash may ask for
 and still be verified.

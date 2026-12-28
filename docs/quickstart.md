@@ -80,6 +80,7 @@ console.log(record);
 
 Install [slonbase's JavaScript SDK](https://github.com/slonbase/js-sdk) with `npm install slonbase`. It works in browsers,
 Node 22.12 and later, Bun and Deno. PocketBase's JavaScript SDK works against slonbase too.
+The [SDK pages](sdks.md) cover both of slonbase's clients, Python's included.
 
 Creating a record needs the token of step 3's superuser, so sign in first:
 
@@ -116,6 +117,7 @@ sudo -u postgres psql slonbase -c 'select id, title from slonbase.posts'
 
 ## Next
 
+- [Build a REST and realtime API](realtime-api.md) on a table, and change it from SQL.
 - Build a complete app: the [web app guide](web-app.md).
 - Put a reverse proxy with HTTPS in front: [deployment](deployment.md#reverse-proxy).
 - Add users with an auth collection, and rules to match: the [API guide](api.md).

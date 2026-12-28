@@ -53,7 +53,9 @@ signing secret and the settings' secrets at rest.
 through PostgreSQL. If the shared count fails, each instance counts its share of the limit until
 it works again, so the total still holds, and Health shows it. The sign-in lockout (on by
 default since 2.4) counts failed password sign-ins per identity and address. Auth emails are
-throttled per account.
+throttled per account. At most one password hash per CPU is computed at a time, so sign-ins
+leave the rest of the server its share; a request that waits more than 5 seconds for its turn is
+answered `503`, its password unchecked and uncounted (slonbase only).
 
 **Transport and browsers.** slonbase doesn't terminate TLS: run it behind a proxy that does, and
 set an https application URL (Health warns otherwise). Responses carry protective headers; CORS
@@ -205,10 +207,10 @@ hashes relies on. Both formats are always verified.
 - **Cost under load.** With the default cost a verification holds 19 MiB for its duration and
   takes about 24 ms on one core of a 4-core test machine, where bcrypt cost 10 takes about 59 ms
   (cost 12, the superusers', about 229 ms): the default Argon2id is cheaper in CPU than the
-  default bcrypt, but not in memory. One verification per CPU runs at a time and the others
-  queue, so a burst of sign-ins runs at most that many at once. Each takes the memory its own
-  hash asks for, up to 256 MiB for a hash stored by someone else (see below), so the bound is
-  the CPU count times the largest accepted cost, not times 19 MiB, and not times the current
+  default bcrypt, but not in memory. One hash per CPU (32 at most) is computed at a time, with a
+  turn more kept for superusers' sign-ins, and the others queue. Each takes the memory its own hash
+  asks for, up to 256 MiB for a hash stored by someone else (see below), so the bound is the CPU
+  count plus one, times the largest accepted cost, not times 19 MiB, and not times the current
   `argon2_memory_mib` either: a hash keeps the cost it was written with until it is rewritten.
   A rewrite happens at a sign-in when the hash is bcrypt, or has less memory or fewer passes
   than the setting; it uses the whole current setting, so it can lower one parameter while
@@ -224,6 +226,23 @@ hashes relies on. Both formats are always verified.
   PocketBase, or any other program that reads only bcrypt, can't verify `$argon2id$` hashes:
   keep `bcrypt` if you may move back, or have those users reset their password.
 - **One-time codes** (OTP) stay on bcrypt: they are short-lived and attempt-limited.
+- **One limit on hashing.** At most one hash per CPU is computed at a time, bcrypt or Argon2id,
+  one-time codes included. A request that has waited 5 seconds for its turn is answered `503`
+  with `Retry-After`: nothing was checked, so it counts neither against the sign-in lockout nor
+  against a code's attempts. One turn more is kept for superusers' sign-ins, so that a flood
+  of other accounts' sign-ins doesn't keep them out. It doesn't help against a flood aimed at the
+  superusers' sign-in itself, which anyone can call: limit who may with `superuserIPs`, and keep
+  the rate limits and the lock-out on. At most eight one-time codes per CPU wait to be made; `request-otp`
+  beyond that waits for a place, and gets the same `503` whether or not the address is known.
+- **Hashing and database connections.** A password that is set is hashed inside the write's
+  transaction, after the hooks and checks that settle what is stored. So that these writes
+  can't take the whole pool while they wait for a turn, at most half of it is held by them at a
+  time: API writes, batches, and `$app.save` of a password outside another write, which gives up
+  as busy after 5 seconds without a place. A save made from inside a
+  write, or in `$app.runInTransaction`, uses the connection that is held already. A batch's
+  passwords wait for their turns once between them, at most 5 seconds and less than the
+  batch's time limit. A save whose password only a model hook sets isn't counted in that
+  half.
 
 Measured on 4 cores (release build; throughput with 160 verifications queued at once):
 

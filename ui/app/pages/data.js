@@ -2,11 +2,11 @@
 // indexes, auth options and settings edit one draft, saved from the floating save bar.
 import { html, useState, useEffect, useRef, useMemo, useStore, navigate, route, match, cx, lazy } from "../lib/core.js";
 import { api, enc } from "../lib/api.js";
-import { app, loadCollections, upsertCollection, removeCollection, collectionByName } from "../lib/state.js";
+import { app, loadCollections, upsertCollection, removeCollection, collectionByName, retryCollections } from "../lib/state.js";
 import { useUnsaved } from "../lib/guard.js";
 import { Icon } from "../lib/icons.js";
 import { mergeCollection } from "../lib/merge.js";
-import { Button, Tabs, CollectionGlyph, CopyButton, Empty, Modal, SheetHead, Field, Input, NumberInput, TextArea, Switch, Select, Segmented, Callout, toast, confirmDialog, Menu } from "../lib/ui.js";
+import { Button, Tabs, CollectionGlyph, CopyButton, Empty, Modal, SheetHead, Field, Input, NumberInput, TextArea, Switch, Select, Segmented, Callout, LoadFailed, toast, confirmDialog, Menu } from "../lib/ui.js";
 import { DataOverview, groupCollections } from "./collections.js";
 import { Records } from "./records.js";
 import { Schema } from "./schema.js";
@@ -575,6 +575,7 @@ function CollectionView({ collection, tab, recordId }) {
 export function DataWorkspace({ collection: name, tab, record }) {
   const collections = useStore(app, (s) => s.collections);
   const loaded = useStore(app, (s) => s.collectionsLoaded);
+  const unloaded = useStore(app, (s) => !s.collectionsLoaded && s.collectionsError);
   const { query } = useStore(route);
   const [creating, setCreating] = useState(false);
   useEffect(() => {
@@ -592,6 +593,8 @@ export function DataWorkspace({ collection: name, tab, record }) {
         ? html`<${CollectionView} key=${collection.id} collection=${collection} tab=${tab || "records"} recordId=${record} />`
         : loaded && name
         ? html`<${Empty} icon="search" title="Collection not found">There's no collection named “${name}”.</${Empty}>`
+        : unloaded && name
+        ? html`<${LoadFailed} error=${unloaded} onRetry=${retryCollections} />`
         : !name
         ? html`<${DataOverview} onNew=${() => setCreating(true)} />`
         : null}

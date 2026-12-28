@@ -4,8 +4,9 @@ import { api, qs, enc, fileUrl, realtime, getFileToken, remembered, scopedKey } 
 import { stringify } from "../lib/exact.js";
 import { Icon, fieldMeta } from "../lib/icons.js";
 import { Button, IconButton, Check, Skeleton, Empty, Menu, Switch, toast, confirmDialog, CopyButton, Portal, tone } from "../lib/ui.js";
-import { formatDate, relativeTime, truncate, stripHtml, isImage, plural, recordLabel } from "../lib/format.js";
+import { formatDate, relativeTime, truncate, stripHtml, hasThumb, plural, recordLabel } from "../lib/format.js";
 import { RecordEditor } from "./record-editor.js";
+import { Thumb, holdThumbs } from "../lib/thumbs.js";
 import { app } from "../lib/state.js";
 
 const PER_PAGE = [20, 50, 100, 200, 500];
@@ -15,7 +16,8 @@ const OVERSCAN = 15;
 
 // The rows of `count` to draw in the scrolling element `ref`, and the row height: all of them
 // for short pages, else those in view and around, kept as the table scrolls or resizes.
-function useRowWindow(ref, count) {
+// (`shown`: whether the grid is in the page, so that a new one is listened to)
+function useRowWindow(ref, count, shown) {
   const [range, setRange] = useState([0, count]);
   const height = useRef(43);
   useLayoutEffect(() => {
@@ -46,7 +48,7 @@ function useRowWindow(ref, count) {
       el.removeEventListener("scroll", later);
       window.removeEventListener("resize", later);
     };
-  }, [count]);
+  }, [count, shown]);
   return count <= WINDOW_FROM ? { start: 0, end: count, rowHeight: height.current } : { start: range[0], end: Math.min(range[1], count), rowHeight: height.current };
 }
 
@@ -86,8 +88,8 @@ export function Cell({ field, record, collections, fileToken }) {
       if (!list.length) return empty;
       return html`<span class="thumbs">
         ${list.slice(0, 4).map((name) =>
-          isImage(name)
-            ? html`<img class="thumb" loading="lazy" src=${fileUrl(record, name, { thumb: "100x100", token: field.protected ? fileToken : "" })} alt=${name} />`
+          hasThumb(name)
+            ? html`<${Thumb} key=${name} src=${field.protected && !fileToken ? "" : fileUrl(record, name, { thumb: "100x100", token: field.protected ? fileToken : "" })} alt=${name} />`
             : html`<span class="thumb tip" data-tip=${name}><${Icon} name="file" size=${14} /></span>`
         )}
         ${list.length > 4 && html`<span class="chip">+${list.length - 4}</span>`}
@@ -151,6 +153,28 @@ export function Records({ collection: c, recordId }) {
   const [tick, setTick] = useState(0);
   const [fileToken, setFileToken] = useState("");
   const isView = c.type === "view";
+
+  // (the open record goes first: thumbnails not asked for yet wait until it is closed)
+  useEffect(() => {
+    if (!recordId) return;
+    const release = holdThumbs();
+    return () => {
+      if (!c.fields.some((f) => f.type === "file" && f.protected)) return release();
+      // the token may have run out while the record was open: renewed before those still
+      // waiting go (which they do once the list has drawn them with it)
+      let held = true;
+      const go = () => {
+        if (held) release();
+        held = false;
+      };
+      // (a token that doesn't come holds them no longer than this)
+      setTimeout(go, 5000);
+      getFileToken()
+        .then(setFileToken)
+        .catch(() => {})
+        .finally(() => setTimeout(go, 100));
+    };
+  }, [!!recordId]);
 
   useEffect(() => {
     let alive = true;
@@ -260,7 +284,7 @@ export function Records({ collection: c, recordId }) {
   const total = result ? result.totalItems : 0;
   const pages = result ? Math.max(1, result.totalPages) : 1;
   const wrap = useRef(null);
-  const { start, end, rowHeight } = useRowWindow(wrap, items.length);
+  const { start, end, rowHeight } = useRowWindow(wrap, items.length, !error);
   const span = shown.length + (isView ? 1 : 2);
 
   return html`<div>
@@ -304,7 +328,7 @@ export function Records({ collection: c, recordId }) {
     </div>
 
     ${error
-      ? html`<div class="card"><${Empty} icon="warning" title="Couldn't load the records">${error.message}</${Empty}></div>`
+      ? html`<div class="card"><${Empty} icon="warning" title="Couldn't load the records" action=${html`<${Button} size="sm" icon="refresh" loading=${loading} onClick=${() => setTick((t) => t + 1)}>Try again</${Button}>`}>${error.message}</${Empty}></div>`
       : html`<div class="grid-wrap" ref=${wrap}>
           <table class=${cx("grid", { windowed: items.length > WINDOW_FROM })}>
             <thead>

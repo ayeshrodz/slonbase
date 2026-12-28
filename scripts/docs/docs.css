@@ -1232,7 +1232,7 @@ footer {
 }
 .foot {
   display: grid;
-  grid-template-columns: 1.6fr 1fr 1fr 1fr;
+  grid-template-columns: 1.6fr repeat(4, 1fr);
   gap: 32px;
 }
 .foot h4 {
@@ -1445,9 +1445,20 @@ footer {
     display: block;
   }
 }
+@media (max-width: 1000px) {
+  .foot {
+    grid-template-columns: repeat(4, 1fr);
+  }
+  .foot > div:first-child {
+    grid-column: 1 / -1;
+  }
+}
 @media (max-width: 760px) {
   .foot {
     grid-template-columns: 1fr 1fr;
+  }
+  .foot > div:first-child {
+    grid-column: auto;
   }
 }
 @media (max-width: 860px) {

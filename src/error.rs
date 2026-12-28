@@ -2,11 +2,12 @@
 //! `{"status": 400, "message": "...", "data": {"field": {"code": "...", "message": "..."}}}`.
 
 use axum::Json;
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 use tokio_postgres::error::SqlState;
 
+use crate::passwords::{Busy, Unchecked};
 use crate::superusers::FieldErrors;
 use crate::validation::Errors;
 
@@ -20,6 +21,8 @@ pub struct ApiError {
     /// Whether sending the same request again may succeed (a deadlock, a busy pool): a caller
     /// that retries, such as an automation, tries again on a `4xx` that says so.
     pub retryable: bool,
+    /// Sent as `Retry-After`: in how many seconds the request may be tried again.
+    pub retry_after: Option<u32>,
 }
 
 /// Attached to error responses for the request log.
@@ -39,7 +42,15 @@ impl ApiError {
             data: Map::new(),
             details: None,
             retryable: false,
+            retry_after: None,
         }
+    }
+
+    /// A 429, with when to try again where that is known.
+    pub(crate) fn too_many_requests(message: impl Into<String>, retry_after: Option<u32>) -> Self {
+        let mut error = Self::new(StatusCode::TOO_MANY_REQUESTS, message);
+        error.retry_after = retry_after;
+        error
     }
 
     pub fn bad_request(message: impl Into<String>) -> Self {
@@ -99,6 +110,10 @@ impl ApiError {
     }
 
     pub fn internal(err: anyhow::Error) -> Self {
+        // no turn to hash a password with: not a fault, and nothing was done
+        if let Some(busy) = err.chain().find_map(|e| e.downcast_ref::<Busy>()) {
+            return (*busy).into();
+        }
         let details = format!("{err:#}");
         // a statement `database.statement_timeout` ended: a heavy request, or one that waited
         // for a lock, not a fault of the server's
@@ -207,6 +222,25 @@ impl ApiError {
     }
 }
 
+/// A 503: the server has more passwords to check than it can.
+impl From<Busy> for ApiError {
+    fn from(busy: Busy) -> Self {
+        let mut error = Self::unavailable(busy.to_string());
+        error.retryable = true;
+        error.retry_after = u32::try_from(crate::passwords::MAX_WAIT.as_secs()).ok();
+        error
+    }
+}
+
+impl From<Unchecked> for ApiError {
+    fn from(err: Unchecked) -> Self {
+        match err {
+            Unchecked::Busy(busy) => busy.into(),
+            failed @ Unchecked::Failed(_) => Self::internal(failed.into()),
+        }
+    }
+}
+
 impl From<tokio_postgres::Error> for ApiError {
     fn from(err: tokio_postgres::Error) -> Self {
         Self::internal(err.into())
@@ -234,6 +268,11 @@ impl IntoResponse for ApiError {
             "data": &self.data,
         });
         let mut response = (self.status, Json(body)).into_response();
+        if let Some(seconds) = self.retry_after {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+        }
         response.extensions_mut().insert(ErrorInfo {
             message: self.message,
             data: self.data,

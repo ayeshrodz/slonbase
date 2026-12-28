@@ -202,6 +202,14 @@ export function Skeleton({ width = "100%", height = 12, style }) {
   return html`<div class="skeleton" style=${{ width, height: height + "px", ...(style || {}) }}></div>`;
 }
 
+// Where a placeholder was, once what it waited for failed.
+export function LoadFailed({ error, onRetry }) {
+  return html`<div class="load-failed" role="alert">
+    <span class="small muted">${error.message}</span>
+    <${Button} size="sm" icon="refresh" onClick=${onRetry}>Try again</${Button}>
+  </div>`;
+}
+
 export function Empty({ icon = "sparkle", title, children, action }) {
   return html`<div class="empty">
     <div class="empty-art"><${Icon} name=${icon} size=${28} /></div>

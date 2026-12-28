@@ -102,6 +102,9 @@ pub struct Projects {
     /// The app that restart is starting, with its project's name: not in the list yet, and
     /// stopped with its project all the same.
     pending: std::sync::Mutex<Option<(String, Arc<App>)>>,
+    /// Set once the server is stopping: no project's start begins any more. Read and written
+    /// with `pending` held, so a start is either seen by the stop or not made.
+    stopping: AtomicBool,
     /// How long a restart waits for the new app to be ready before it takes over (milliseconds;
     /// tests make it short).
     #[doc(hidden)]
@@ -243,7 +246,7 @@ fn move_aside(dir: &Path, stamp: &str) -> std::io::Result<Option<PathBuf>> {
     Ok(Some(target))
 }
 
-/// The app of a restart under way (see [`Projects::set_pending`]). One that didn't take over,
+/// The app of a restart under way (see [`Projects::start_pending`]). One that didn't take over,
 /// also because the restart was dropped, is ended.
 struct Pending<'a> {
     projects: &'a Projects,
@@ -335,6 +338,7 @@ impl Projects {
             lock: tokio::sync::Mutex::new(()),
             restarting: tokio::sync::Mutex::new(()),
             pending: std::sync::Mutex::new(None),
+            stopping: AtomicBool::new(false),
             restart_wait_ms: std::sync::atomic::AtomicU64::new(RESTART_WAIT_MS),
         }
     }
@@ -469,8 +473,9 @@ impl Projects {
                 _ => match start(&root, row).await {
                     Ok(project) => {
                         self.stop_pending(&project.name);
-                        project.app.spawn_bootstrap();
-                        self.insert(project);
+                        // (listed first: a stop finds it there, or it isn't started)
+                        let project = self.insert(project);
+                        self.spawn_unless_stopping(&project.app);
                     }
                     Err(err) => failed = Err(err),
                 },
@@ -492,10 +497,12 @@ impl Projects {
             return Ok(());
         };
         let project = start(&root, old.row()).await?;
-        let mut pending = self.set_pending(name, project.app.clone());
         // in a task of its own: a start that takes longer than the wait goes on (dropped, it
         // would leave the project starting for good)
-        let mut bootstrap = project.app.spawn_bootstrap();
+        let Some((mut pending, mut bootstrap)) = self.start_pending(name, project.app.clone())
+        else {
+            anyhow::bail!("slonbase is stopping");
+        };
         // (the others are created, deleted and followed while this one gets ready)
         drop(guard);
         let wait = Duration::from_millis(self.restart_wait_ms.load(Ordering::Relaxed));
@@ -535,14 +542,35 @@ impl Projects {
         project
     }
 
-    /// Records the app a restart is starting, until what is returned is dropped.
-    fn set_pending(&self, name: &str, app: Arc<App>) -> Pending<'_> {
-        *self.pending.lock().expect("pending lock") = Some((name.to_string(), app.clone()));
-        Pending {
+    /// Starts `app`, unless the server is stopping.
+    fn spawn_unless_stopping(&self, app: &Arc<App>) {
+        let _pending = self.pending.lock().expect("pending lock");
+        if !self.stopping.load(Ordering::Relaxed) {
+            app.spawn_bootstrap();
+        }
+    }
+
+    /// Starts the app of a restart, and records it until what is returned is dropped; `None`
+    /// once the server is stopping.
+    fn start_pending(
+        &self,
+        name: &str,
+        app: Arc<App>,
+    ) -> Option<(Pending<'_>, tokio::task::JoinHandle<()>)> {
+        // (started under the lock: whoever finds the app here can end its start, where a stop
+        // between the two steps would have found nothing to end)
+        let mut pending = self.pending.lock().expect("pending lock");
+        if self.stopping.load(Ordering::Relaxed) {
+            return None;
+        }
+        let start = app.spawn_bootstrap();
+        *pending = Some((name.to_string(), app.clone()));
+        let guard = Pending {
             projects: self,
             app,
             installed: false,
-        }
+        };
+        Some((guard, start))
     }
 
     /// Ends the app a restart is starting for `name`: its project was stopped or replaced.
@@ -565,18 +593,23 @@ impl Projects {
     }
 
     /// The apps whose work a stop of the server waits for: the projects', and the one a
-    /// restart is starting, whose start ends here if it isn't ready yet (it would run jobs
-    /// nobody waits for). Public for the integration tests.
+    /// restart is starting. From this call on no project starts, and the starts that aren't
+    /// ready yet end here (they would run jobs nobody waits for). Public for the integration
+    /// tests.
     #[doc(hidden)]
     pub fn apps_to_drain(&self) -> Vec<Arc<App>> {
-        // (read first: a restart lists its app before it lets go of it)
-        let pending = self.pending_app();
+        let pending = {
+            let pending = self.pending.lock().expect("pending lock");
+            self.stopping.store(true, Ordering::Relaxed);
+            pending.as_ref().map(|(_, app)| app.clone())
+        };
+        // (read after `pending`: a restart lists its app before it lets go of it)
         let mut apps: Vec<_> = self.list().iter().map(|p| p.app.clone()).collect();
-        if let Some(app) = pending {
+        apps.extend(pending);
+        for app in &apps {
             if !matches!(app.mode(), Mode::Ready { .. }) {
                 app.stop_bootstrap();
             }
-            apps.push(app);
         }
         apps
     }
@@ -693,27 +726,9 @@ impl Projects {
             }
             let password = crate::ids::random_secret(32);
             client
-                .batch_execute(&format!(
-                    "CREATE ROLE {role} LOGIN PASSWORD {password};
-                     GRANT {role} TO CURRENT_USER;",
-                    role = quote_ident(&database),
-                    password = quote_literal(&password),
-                ))
+                .batch_execute(&create_role_sql(&database, &password))
                 .await
-                .map_err(|err| {
-                    if err.code() == Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
-                    {
-                        ApiError::bad_request(
-                            "The database role can't create roles. Grant it the CREATEROLE \
-                             privilege (ALTER ROLE ... CREATEROLE), or create the project \
-                             without a role of its own.",
-                        )
-                    } else {
-                        ApiError::internal(
-                            anyhow::anyhow!(err).context("failed to create the role"),
-                        )
-                    }
-                })?;
+                .map_err(role_error)?;
             Some((database.clone(), password))
         } else {
             None
@@ -1446,6 +1461,47 @@ fn quote_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+/// The statements that create a project's own role. The password goes to the server as its
+/// SCRAM-SHA-256 verifier, which the server stores as it is, so a log of the statement doesn't
+/// hold the password.
+fn create_role_sql(role: &str, password: &str) -> String {
+    let verifier = postgres_protocol::password::scram_sha_256(password.as_bytes());
+    format!(
+        "CREATE ROLE {role} LOGIN PASSWORD {verifier};
+         GRANT {role} TO CURRENT_USER;",
+        role = quote_ident(role),
+        verifier = quote_literal(&verifier),
+    )
+}
+
+/// Why the server didn't create a project's role.
+fn role_error(err: tokio_postgres::Error) -> ApiError {
+    use tokio_postgres::error::SqlState;
+    if err.code() == Some(&SqlState::INSUFFICIENT_PRIVILEGE) {
+        ApiError::bad_request(
+            "The database role can't create roles. Grant it the CREATEROLE privilege (ALTER \
+             ROLE ... CREATEROLE), or create the project without a role of its own.",
+        )
+    } else if err
+        .as_db_error()
+        .is_some_and(|e| wants_plain_password(e.message()))
+    {
+        ApiError::bad_request(
+            "The PostgreSQL server only accepts passwords in clear text, which slonbase doesn't \
+             send. Create the project without a role of its own.",
+        )
+    } else {
+        ApiError::internal(anyhow::anyhow!(err).context("failed to create the role"))
+    }
+}
+
+/// Whether the server's message refuses a password because it came as a verifier: Neon's, and
+/// that of the credcheck extension.
+fn wants_plain_password(message: &str) -> bool {
+    message.contains("only supports being given plaintext passwords")
+        || message.contains("password type is not a plain text")
+}
+
 /// What's left of a deleted project.
 pub struct Deleted {
     /// Where the backup made before deleting is.
@@ -2036,6 +2092,24 @@ pub(crate) async fn delete(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_role_gets_a_verifier_not_its_password() {
+        let sql = create_role_sql("main_shop", "0123456789abcdef");
+        assert!(!sql.contains("0123456789abcdef"), "{sql}");
+        assert!(sql.contains("PASSWORD 'SCRAM-SHA-256$4096:"), "{sql}");
+    }
+
+    #[test]
+    fn servers_that_want_the_password_itself() {
+        for refusal in [
+            "Neon only supports being given plaintext passwords",
+            "password type is not a plain text",
+        ] {
+            assert!(wants_plain_password(refusal), "{refusal}");
+        }
+        assert!(!wants_plain_password("permission denied to create role"));
+    }
 
     #[test]
     fn names() {

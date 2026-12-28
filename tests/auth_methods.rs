@@ -10,6 +10,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::extract::{Form, State};
 use axum::http::{HeaderMap, Request, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use http_body_util::BodyExt;
@@ -512,16 +513,7 @@ impl Provider {
             .route("/token", post(token))
             // GraphQL providers (Linear, monday.com) POST their query
             .route("/userinfo", get(userinfo).post(userinfo))
-            // Bitbucket's emails
-            .route(
-                "/userinfo/emails",
-                get(|| async {
-                    Json(json!({ "values": [
-                        { "email": "old@bb.test", "is_primary": false, "is_confirmed": true },
-                        { "email": "bea@bb.test", "is_primary": true, "is_confirmed": true },
-                    ] }))
-                }),
-            )
+            .route("/userinfo/emails", get(emails))
             .route("/jwks", get(jwks))
             .route(
                 "/avatar.png",
@@ -661,6 +653,41 @@ async fn userinfo(
     }
 }
 
+/// The emails set as `{user}:emails`, else Bitbucket's. An object with a `status` is a failure
+/// to answer with, and its `headers` and `body`.
+async fn emails(State(provider): State<Provider>, headers: HeaderMap) -> Response {
+    let user = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer token-"))
+        .unwrap_or_default();
+    match provider
+        .users
+        .lock()
+        .unwrap()
+        .get(&format!("{user}:emails"))
+    {
+        Some(failure) if failure["status"].is_u64() => {
+            let status = failure["status"].as_u64().unwrap() as u16;
+            let mut headers = HeaderMap::new();
+            for (name, value) in failure["headers"].as_object().into_iter().flatten() {
+                headers.insert(
+                    axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                    value.as_str().unwrap().parse().unwrap(),
+                );
+            }
+            let status = StatusCode::from_u16(status).unwrap();
+            (status, headers, Json(failure["body"].clone())).into_response()
+        }
+        Some(list) => Json(list.clone()).into_response(),
+        None => Json(json!({ "values": [
+            { "email": "old@bb.test", "is_primary": false, "is_confirmed": true },
+            { "email": "bea@bb.test", "is_primary": true, "is_confirmed": true },
+        ] }))
+        .into_response(),
+    }
+}
+
 async fn oauth2(env: &Env, token: Option<&str>, user: &str, extra: Value) -> (StatusCode, Value) {
     let mut body = json!({
         "provider": "oidc",
@@ -678,6 +705,275 @@ async fn oauth2(env: &Env, token: Option<&str>, user: &str, extra: Value) -> (St
         Some(body),
     )
     .await
+}
+
+#[tokio::test]
+async fn oauth2_finds_an_account_by_a_verified_email_only() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    let (provider, url) = Provider::start().await;
+    let providers: Vec<Value> = ["gitlab", "facebook", "box", "linear", "notion", "yandex"]
+        .iter()
+        .map(|name| {
+            json!({
+                "name": name,
+                "clientId": "client-1",
+                "clientSecret": "s3cret",
+                "authURL": format!("{url}/authorize"),
+                "tokenURL": format!("{url}/token"),
+                "userInfoURL": format!("{url}/userinfo"),
+            })
+        })
+        .collect();
+    users_collection(
+        &env,
+        json!({ "oauth2": { "enabled": true, "providers": providers } }),
+    )
+    .await;
+    let ann = env.signup("ann@example.com", "password-123").await;
+    let email = "ann@example.com";
+
+    for (name, info) in [
+        ("gitlab", json!({ "id": 1, "email": email })),
+        ("facebook", json!({ "id": "f1", "email": email })),
+        (
+            "box",
+            json!({ "id": "b1", "login": email, "status": "active" }),
+        ),
+        (
+            "linear",
+            json!({ "data": { "viewer": { "id": "l1", "email": email, "active": true } } }),
+        ),
+        (
+            "notion",
+            json!({ "bot": { "owner": { "user": { "id": "n1",
+                "person": { "email": email, "email_verified": false } } } } }),
+        ),
+        ("yandex", json!({ "id": "y1", "default_email": email })),
+    ] {
+        provider.set_user(name, info);
+        // neither the record is found, nor can one be made with the address it has
+        for data in [json!({}), json!({ "email": email })] {
+            let extra = json!({ "provider": name, "createData": data });
+            let (status, res) = oauth2(&env, None, name, extra).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {res}");
+        }
+    }
+    let links = env
+        .count("SELECT count(*) FROM slonbase.\"_externalAuths\"")
+        .await;
+    assert_eq!(links, 0);
+
+    // an address the client gives makes a new record, which isn't verified
+    let extra = json!({ "provider": "facebook", "createData": { "email": "new@example.com" } });
+    let (status, res) = oauth2(&env, None, "facebook", extra).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["record"]["verified"], false);
+    assert_ne!(res["record"]["id"], ann["id"]);
+
+    // a confirmed address finds the record
+    provider.set_user(
+        "gitlab",
+        json!({ "id": 2, "email": email, "confirmed_at": "2012-05-23T09:05:22Z" }),
+    );
+    let (status, res) = oauth2(&env, None, "gitlab", json!({ "provider": "gitlab" })).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["record"]["id"], ann["id"]);
+    env.finish().await;
+}
+
+/// With a provider whose address isn't used, an account is linked by signing in to it. The
+/// link stays if the account was verified, and is removed by verifying it afterwards.
+#[tokio::test]
+async fn oauth2_links_an_account_without_a_provider_email_once_it_is_verified() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    let (provider, url) = Provider::start().await;
+    users_collection(
+        &env,
+        json!({ "oauth2": { "enabled": true, "providers": [{
+            "name": "facebook", "clientId": "client-1", "clientSecret": "s3cret",
+            "authURL": format!("{url}/authorize"), "tokenURL": format!("{url}/token"),
+            "userInfoURL": format!("{url}/userinfo"),
+        }] } }),
+    )
+    .await;
+    let facebook = json!({ "provider": "facebook" });
+    let verify = async |email: &str| {
+        let body = json!({ "email": email });
+        let token = mailed_token(&env, None, "verification", body, email).await;
+        confirm(&env, "verification", json!({ "token": token })).await;
+    };
+    let sign_in = async |email: &str, password: &str| {
+        let (status, res) = env
+            .login(json!({ "identity": email, "password": password }))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        res["token"].as_str().unwrap().to_string()
+    };
+
+    // an existing account: verified, signed in to, then linked
+    let email = "ann@example.com";
+    let id = env.signup(email, "password-123").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    provider.set_user("ann", json!({ "id": "fb-ann", "email": email }));
+    verify(email).await;
+    let token = sign_in(email, "password-123").await;
+    let (status, res) = oauth2(&env, Some(&token), "ann", facebook.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["record"]["id"], id.as_str());
+    let (status, res) = oauth2(&env, None, "ann", facebook.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["record"]["id"], id.as_str());
+
+    // a record made with the client's address is unverified: verifying it removes the link
+    let email = "bea@example.com";
+    provider.set_user("bea", json!({ "id": "fb-bea", "email": email }));
+    let extra = json!({ "provider": "facebook", "createData": {
+        "email": email, "password": "password-123", "passwordConfirm": "password-123" } });
+    let (status, res) = oauth2(&env, None, "bea", extra).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let id = res["record"]["id"].as_str().unwrap().to_string();
+    assert_eq!(links_of(&env, &id, "fb-bea").await, 1);
+    verify(email).await;
+    assert_eq!(links_of(&env, &id, "fb-bea").await, 0);
+    let (status, res) = oauth2(&env, None, "bea", facebook.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    // linked again from a signed-in session, it stays
+    let token = sign_in(email, "password-123").await;
+    let (status, res) = oauth2(&env, Some(&token), "bea", facebook.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, res) = oauth2(&env, None, "bea", facebook.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["record"]["id"], id.as_str());
+    env.finish().await;
+}
+
+/// GitHub's public email is used when its emails list shows it verified, else the primary
+/// verified one.
+#[tokio::test]
+async fn oauth2_takes_the_github_email_from_the_verified_list() {
+    let Some(env) = Env::new().await else {
+        return;
+    };
+    let (provider, url) = Provider::start().await;
+    users_collection(
+        &env,
+        json!({ "oauth2": { "enabled": true, "providers": [{
+            "name": "github", "clientId": "client-1", "clientSecret": "s3cret",
+            "authURL": format!("{url}/authorize"), "tokenURL": format!("{url}/token"),
+            "userInfoURL": format!("{url}/userinfo"),
+        }] } }),
+    )
+    .await;
+    let entry = |email: &str, primary: bool, verified: bool| json!({ "email": email, "primary": primary, "verified": verified });
+    let cases = [
+        // (user, public email, emails list, the address used)
+        (
+            "public",
+            json!("Pub@gh.test"),
+            json!([
+                entry("main1@gh.test", true, true),
+                entry("pub@gh.test", false, true)
+            ]),
+            "Pub@gh.test",
+        ),
+        (
+            "unverified",
+            json!("other@gh.test"),
+            json!([
+                entry("other@gh.test", false, false),
+                entry("main2@gh.test", true, true)
+            ]),
+            "main2@gh.test",
+        ),
+        (
+            "unlisted",
+            json!("elsewhere@gh.test"),
+            json!([entry("main3@gh.test", true, true)]),
+            "main3@gh.test",
+        ),
+        (
+            "private",
+            Value::Null,
+            json!([entry("main4@gh.test", true, true)]),
+            "main4@gh.test",
+        ),
+        (
+            "none",
+            json!("new@gh.test"),
+            json!([entry("new@gh.test", true, false)]),
+            "",
+        ),
+        // the token may not read the list: no scope or permission for it
+        (
+            "refused",
+            json!("pub5@gh.test"),
+            json!({ "status": 403 }),
+            "",
+        ),
+        (
+            "missing",
+            json!("pub6@gh.test"),
+            json!({ "status": 404 }),
+            "",
+        ),
+    ];
+    for (id, (user, public, list, used)) in cases.into_iter().enumerate() {
+        provider.set_user(
+            user,
+            json!({ "id": id + 1, "login": user, "email": public }),
+        );
+        provider.set_user(&format!("{user}:emails"), list);
+        let data = if used.is_empty() {
+            json!({ "email": format!("{user}@example.com") })
+        } else {
+            json!({})
+        };
+        let extra = json!({ "provider": "github", "createData": data });
+        let (status, res) = oauth2(&env, None, user, extra).await;
+        assert_eq!(status, StatusCode::OK, "{user}: {res}");
+        assert_eq!(res["meta"]["email"], used, "{user}");
+        assert_eq!(res["record"]["verified"], !used.is_empty(), "{user}");
+    }
+
+    // any other failure fails the sign-in, so that no account is made without the address
+    let records = async || {
+        let (status, res) = env
+            .admin("GET", "/api/collections/users/records", None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        res["totalItems"].as_i64().unwrap()
+    };
+    let before = records().await;
+    for (id, failure) in [
+        json!({ "status": 500 }),
+        json!({ "status": 401 }),
+        json!({ "status": 429 }),
+        json!({ "status": 403, "headers": { "x-ratelimit-remaining": "0" } }),
+        json!({ "status": 403, "headers": { "retry-after": "60" } }),
+        json!({ "status": 403,
+                "body": { "message": "You have exceeded a secondary rate limit." } }),
+        json!({ "status": 200 }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let user = format!("failing{id}");
+        provider.set_user(&user, json!({ "id": 100 + id, "login": user }));
+        provider.set_user(&format!("{user}:emails"), failure.clone());
+        let data = json!({ "email": format!("{user}@example.com") });
+        let extra = json!({ "provider": "github", "createData": data });
+        let (status, res) = oauth2(&env, None, &user, extra).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{failure}: {res}");
+        assert_eq!(res["message"], "Failed to fetch OAuth2 user.", "{failure}");
+    }
+    assert_eq!(records().await, before);
+    env.finish().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1432,11 +1728,14 @@ async fn graphql_providers() {
         json!({ "data": { "viewer": { "id": "lin-1", "displayName": "lin", "name": "Lin Ear",
                                       "email": "lin@linear.test", "active": true } } }),
     );
-    let (status, res) = oauth2(&env, None, "lin", json!({ "provider": "linear" })).await;
+    let extra = json!({ "provider": "linear", "createData": { "email": "lin@example.com" } });
+    let (status, res) = oauth2(&env, None, "lin", extra).await;
     assert_eq!(status, StatusCode::OK, "{res}");
     assert_eq!(res["meta"]["id"], "lin-1");
     assert_eq!(res["meta"]["name"], "Lin Ear");
-    assert_eq!(res["record"]["email"], "lin@linear.test");
+    // the address it reports isn't known to be verified
+    assert_eq!(res["meta"]["email"], "");
+    assert_eq!(res["record"]["email"], "lin@example.com");
     // Linear doesn't do PKCE: no verifier goes with the code
     let request = provider.requests.lock().unwrap().last().unwrap().clone();
     assert!(!request.contains_key("code_verifier"), "{request:?}");
@@ -1477,11 +1776,14 @@ async fn sign_in_with_vk() {
                                "screen_name": "viktor" }],
                 "_token_email": "vik@vk.test" }),
     );
-    let (status, res) = oauth2(&env, None, "vik", json!({ "provider": "vk" })).await;
+    let extra = json!({ "provider": "vk", "createData": { "email": "vik@example.com" } });
+    let (status, res) = oauth2(&env, None, "vik", extra).await;
     assert_eq!(status, StatusCode::OK, "{res}");
     assert_eq!(res["meta"]["id"], "4242");
     assert_eq!(res["meta"]["username"], "viktor");
-    assert_eq!(res["record"]["email"], "vik@vk.test", "{res}");
+    // the address it sends isn't known to be verified
+    assert_eq!(res["meta"]["email"], "");
+    assert_eq!(res["record"]["email"], "vik@example.com", "{res}");
     assert_eq!(res["record"]["name"], "Vik Tor");
     let request = provider.requests.lock().unwrap().last().unwrap().clone();
     assert!(!request.contains_key("code_verifier"), "{request:?}");
