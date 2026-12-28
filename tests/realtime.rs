@@ -3693,3 +3693,36 @@ async fn a_client_that_does_not_read_counts_until_its_stream_ends() {
     drop(app);
     tdb.drop_db().await;
 }
+
+/// After a failover transaction ids may be used again, so what was read before says nothing of
+/// what is new: the streams end, and the clients load their data again.
+#[tokio::test]
+async fn streams_end_when_the_database_is_another() {
+    let Some((tdb, app, admin, mut stream, _locks, _dir)) = delivery_setup().await else {
+        return;
+    };
+    // (the poller has read at least once)
+    post_named(&app, &admin, "before").await;
+    stream.expect().await;
+    // a copy takes the place of the events table, as when a dump is loaded back
+    let pool = tdb.pool();
+    let database = pool.get().await.unwrap();
+    database
+        .batch_execute(
+            "CREATE TABLE _slonbase.restored (LIKE _slonbase.events INCLUDING ALL);
+             INSERT INTO _slonbase.restored OVERRIDING SYSTEM VALUE SELECT * FROM _slonbase.events;
+             DROP TABLE _slonbase.events;
+             ALTER TABLE _slonbase.restored RENAME TO events",
+        )
+        .await
+        .unwrap();
+    assert!(stream.ends(Duration::from_secs(10)).await);
+
+    // what is subscribed to from then on is of the new one
+    let mut stream = Stream::open(&app).await;
+    subscribe(&app, None, &stream.client_id, &["posts/*"]).await;
+    post_named(&app, &admin, "after").await;
+    assert_eq!(stream.expect().await.0, "posts/*");
+    drop(database);
+    tdb.drop_db().await;
+}

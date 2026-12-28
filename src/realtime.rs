@@ -454,6 +454,8 @@ impl Drop for Slot {
 }
 
 pub struct Hub {
+    /// The database the poller last read from (see [`ORIGIN`]).
+    origin: Mutex<Arc<str>>,
     clients: Mutex<Clients>,
     open: Open,
     limits: Limits,
@@ -532,6 +534,7 @@ impl Default for Hub {
             dispatch: Default::default(),
             announce: Default::default(),
             stop_listening: Default::default(),
+            origin: Default::default(),
             ping_sent: Default::default(),
             settings_retry: Default::default(),
             ping_seen: Default::default(),
@@ -761,6 +764,10 @@ impl Hub {
             tracing::warn!("{why}: disconnecting the realtime clients, so that they reload");
             self.disconnect_all();
         }
+    }
+
+    fn origin(&self) -> Arc<str> {
+        self.origin.lock().expect("origin lock").clone()
     }
 
     /// Disconnects every client (their streams end).
@@ -2544,9 +2551,9 @@ const DELIVERY_QUERIES: usize = EVENTS_IN_FLIGHT;
 
 /// Starts the task delivering events: it reads them in batches, and checks and renders several
 /// at a time, so one instance keeps up with many writes; each client still gets its events in
-/// order. Returns where the listener sends event ids.
-fn spawn_delivery(core: Weak<Core>) -> mpsc::Sender<i64> {
-    let (sender, mut receiver) = mpsc::channel::<i64>(100_000);
+/// order. Returns where the poller sends event ids, each with the database it read it from.
+fn spawn_delivery(core: Weak<Core>) -> mpsc::Sender<(Arc<str>, i64)> {
+    let (sender, mut receiver) = mpsc::channel::<(Arc<str>, i64)>(100_000);
     tokio::spawn(async move {
         while let Some(first) = receiver.recv().await {
             let mut ids = vec![first];
@@ -2563,7 +2570,17 @@ fn spawn_delivery(core: Weak<Core>) -> mpsc::Sender<i64> {
             }
             let gate = core.realtime.delivery_gate.clone();
             let _open = gate.lock().await;
-            if let Err(err) = deliver_events(&core, &ids).await {
+            // (those of a database that is no longer the one: whom they were for is gone)
+            let origin = core.realtime.origin();
+            let ids: Vec<i64> = ids
+                .into_iter()
+                .filter(|(from, _)| *from == origin)
+                .map(|(_, id)| id)
+                .collect();
+            if ids.is_empty() {
+                continue;
+            }
+            if let Err(err) = deliver_events(&core, &ids, &origin).await {
                 tracing::error!(error = %format!("{err:#}"), "failed to deliver events");
                 core.realtime
                     .disconnect_after_loss("events couldn't be read");
@@ -2573,8 +2590,10 @@ fn spawn_delivery(core: Weak<Core>) -> mpsc::Sender<i64> {
     sender
 }
 
-async fn deliver_events(core: &Arc<Core>, ids: &[i64]) -> anyhow::Result<()> {
+/// Delivers events read from `origin`, for as long as that is the database.
+async fn deliver_events(core: &Arc<Core>, ids: &[i64], origin: &str) -> anyhow::Result<()> {
     use futures_util::StreamExt;
+    let is_current = || *core.realtime.origin() == *origin;
     let rows = retried(
         core.realtime.retry_for(),
         "reading events",
@@ -2591,6 +2610,10 @@ async fn deliver_events(core: &Arc<Core>, ids: &[i64]) -> anyhow::Result<()> {
         },
     )
     .await?;
+    // (the read may have been tried again until the database was another)
+    if !is_current() {
+        return Ok(());
+    }
     // (pruned while they waited: what they said is gone)
     if rows.len() < ids.len() {
         core.realtime
@@ -2622,6 +2645,10 @@ async fn deliver_events(core: &Arc<Core>, ids: &[i64]) -> anyhow::Result<()> {
         })
         .buffered(EVENTS_IN_FLIGHT);
     while let Some(messages) = prepared.next().await {
+        // (and so may the checks: whoever subscribed to the other one gets nothing of this one)
+        if !is_current() {
+            return Ok(());
+        }
         send(core, messages);
     }
     Ok(())
@@ -2640,6 +2667,27 @@ const POLL_IDLE: Duration = Duration::from_secs(5);
 /// Writes announced to the other instances at most this often (one notice for all of them).
 const ANNOUNCE_EVERY: Duration = Duration::from_millis(5);
 
+/// An expression for a text that changes when the database becomes another one: after a restart
+/// or a failover, or when a dump was loaded back. (Transaction ids may be used again then, so
+/// what a snapshot of the one says isn't true of the other.)
+///
+/// The server also recovers from the crash of one of its processes, which can take back
+/// transactions like a restart, and keeps its start time. It then starts its statistics again,
+/// as nothing else does unless asked to, and any role may read since when they are.
+const ORIGIN: &str = "concat_ws('/', extract(epoch FROM pg_postmaster_start_time()),
+    extract(epoch FROM (SELECT stats_reset FROM pg_stat_wal)),
+    (SELECT oid FROM pg_database WHERE datname = current_database()),
+    to_regclass('_slonbase.events')::oid)";
+
+/// A read of the events: the snapshot it was made in, the database it was made of, and what is
+/// new since the last one, with the collections that is of.
+struct Read {
+    snapshot: String,
+    origin: String,
+    ids: Vec<i64>,
+    collections: Vec<String>,
+}
+
 /// The events committed since `since` (a snapshot), and the snapshot after them.
 ///
 /// An event wasn't visible in `since` when its transaction was in progress then
@@ -2649,13 +2697,12 @@ const ANNOUNCE_EVERY: Duration = Duration::from_millis(5);
 /// transaction can take its event's id before its own id, so ids can't stand in for them.) The
 /// next snapshot is taken by the same statement, so nothing committed in between is missed or
 /// read twice.
-///
-/// With them, the ids of the collections they're of.
-async fn events_since(core: &Core, since: &str) -> anyhow::Result<(String, Vec<i64>, Vec<String>)> {
+async fn events_since(core: &Core, since: &str) -> anyhow::Result<Read> {
     let client = core.db().get().await.map_err(db::describe_pool_error)?;
     let row = client
         .query_one(
-            "WITH n AS (
+            &format!(
+                "WITH n AS (
                  SELECT e.id, e.collection_id FROM _slonbase.events e
                  WHERE e.xid >= pg_snapshot_xmax($1::text::pg_snapshot)
                  UNION
@@ -2663,18 +2710,25 @@ async fn events_since(core: &Core, since: &str) -> anyhow::Result<(String, Vec<i
                  WHERE e.xid = ANY(ARRAY(SELECT pg_snapshot_xip($1::text::pg_snapshot)))
              )
              SELECT pg_current_snapshot()::text,
-                    coalesce((SELECT array_agg(id ORDER BY id) FROM n), '{}'),
-                    coalesce((SELECT array_agg(DISTINCT collection_id) FROM n), '{}')",
+                    coalesce((SELECT array_agg(id ORDER BY id) FROM n), '{{}}'),
+                    coalesce((SELECT array_agg(DISTINCT collection_id) FROM n), '{{}}'),
+                    {ORIGIN}"
+            ),
             &[&since],
         )
         .await?;
-    Ok((row.get(0), row.get(1), row.get(2)))
+    Ok(Read {
+        snapshot: row.get(0),
+        ids: row.get(1),
+        collections: row.get(2),
+        origin: row.get(3),
+    })
 }
 
 /// Reads new events whenever woken, and otherwise every [`POLL_EVERY`], backing off to
 /// [`POLL_IDLE`] while nothing comes (this instance's writes and the other instances' notices
 /// wake it at once; the timer only covers a lost notification). Hands them to `delivery`.
-fn spawn_poller(core: Weak<Core>, delivery: mpsc::Sender<i64>) {
+fn spawn_poller(core: Weak<Core>, delivery: mpsc::Sender<(Arc<str>, i64)>) {
     tokio::spawn(async move {
         let mut since: Option<String> = None;
         let mut read_at = tokio::time::Instant::now();
@@ -2684,13 +2738,26 @@ fn spawn_poller(core: Weak<Core>, delivery: mpsc::Sender<i64>) {
             let wake = core.realtime.poll.clone();
             let result = match &since {
                 // from now on: what happened before is older than any subscription
-                None => current_snapshot(&core)
-                    .await
-                    .map(|s| (s, Vec::new(), Vec::new())),
+                None => first_read(&core).await,
                 Some(since) => events_since(&core, since).await,
             };
             match result {
-                Ok((next, ids, collections)) => {
+                Ok(mut read) => {
+                    let mut origin = core.realtime.origin();
+                    if *origin != *read.origin {
+                        origin = read.origin.into();
+                        *core.realtime.origin.lock().expect("origin lock") = origin.clone();
+                        // (which events are new isn't known, as `since` is of another one: every
+                        // stream ends, and whoever subscribes from now on has a later snapshot
+                        // than this read)
+                        if since.is_some() {
+                            core.realtime.disconnect_after_loss(
+                                "the database has started again, or is another",
+                            );
+                            core.counts.changed();
+                            read.ids.clear();
+                        }
+                    }
                     // (after longer than events are kept, some are gone unread: nothing says
                     // which, so every stream ends)
                     if since.is_some() && read_at.elapsed() >= READ_GAP_MAX {
@@ -2698,17 +2765,17 @@ fn spawn_poller(core: Weak<Core>, delivery: mpsc::Sender<i64>) {
                             .disconnect_after_loss("new events couldn't be read in time");
                     }
                     read_at = tokio::time::Instant::now();
-                    since = Some(next);
-                    if ids.is_empty() {
+                    since = Some(read.snapshot);
+                    if read.ids.is_empty() {
                         every = (every * 2).min(POLL_IDLE);
                     } else {
                         every = POLL_EVERY;
                         // (written elsewhere, perhaps without a notice: those totals are stale)
-                        for id in &collections {
+                        for id in &read.collections {
                             core.counts.changed_in(id);
                         }
-                        for id in ids {
-                            let _ = delivery.send(id).await;
+                        for id in read.ids {
+                            let _ = delivery.send((origin.clone(), id)).await;
                         }
                     }
                 }
@@ -2725,6 +2792,23 @@ fn spawn_poller(core: Weak<Core>, delivery: mpsc::Sender<i64>) {
             }
         }
     });
+}
+
+/// Where the poller starts: the events from now on.
+async fn first_read(core: &Core) -> anyhow::Result<Read> {
+    let client = core.db().get().await.map_err(db::describe_pool_error)?;
+    let row = client
+        .query_one(
+            &format!("SELECT pg_current_snapshot()::text, {ORIGIN}"),
+            &[],
+        )
+        .await?;
+    Ok(Read {
+        snapshot: row.get(0),
+        origin: row.get(1),
+        ids: Vec::new(),
+        collections: Vec::new(),
+    })
 }
 
 async fn current_snapshot(core: &Core) -> anyhow::Result<String> {

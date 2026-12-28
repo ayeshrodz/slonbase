@@ -157,7 +157,8 @@ also reload now and then.
 The SDKs reconnect by themselves, but **events sent while you were away are not sent again**.
 Load your data again after a reconnect (in Python, give `subscribe()` an `on_reconnect`
 function). The server also ends a stream when it can't be sure the
-client has received everything.
+client has received everything. That happens when PostgreSQL has
+restarted, has recovered from a crash or has failed over, too.
 
 ## Without the SDK
 
