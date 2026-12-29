@@ -166,7 +166,7 @@ export function commands(rel, { candidate = false } = {}) {
       : has(rpm) ? viaInstaller(rpm, " (Fedora/RHEL)")
       : missing("Linux packages"), onMac)
     : lines(
-      cm("# Debian, Ubuntu, Fedora, RHEL, or macOS on Apple silicon (with Homebrew): sets up PostgreSQL,"),
+      cm("# Debian, Ubuntu, Fedora, RHEL (or macOS with Homebrew, for development): sets up PostgreSQL,"),
       cm("# installs slonbase and creates your first superuser"),
       escape(`curl -fsSL ${SITE}/install.sh | sudo sh`),
     );
@@ -183,7 +183,7 @@ export function commands(rel, { candidate = false } = {}) {
   const win = `slonbase-${v}-windows-amd64.zip`;
   out.win = has(win) && sums
     ? lines(
-      cm("# Windows x64 (experimental, not signed): check the download, see the guide"),
+      cm("# Windows x64 (for development; experimental, not signed): check the download, see the guide"),
       escape(`$base = "${base}"`),
       escape(`Invoke-WebRequest "$base/${win}" -OutFile slonbase.zip`),
       escape('Invoke-WebRequest "$base/SHA256SUMS" -OutFile SHA256SUMS'),

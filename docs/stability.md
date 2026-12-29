@@ -103,8 +103,8 @@ doesn't understand. Take a backup before upgrading, and restore it to go back.
   release once the PostgreSQL project's ends, announced a release ahead; otherwise only in a new
   major version.
 - **Platforms:** Linux on x86-64 and ARM64, as packages, binaries and the Docker image. The macOS
-  (Apple silicon) and Windows (x64) archives are experimental: they are built and smoke-tested
-  for every release, but not covered by this promise yet.
+  (Apple silicon) and Windows (x64) archives are experimental and for development only: they are
+  smoke-tested when they are built, and not covered by this promise.
 
 ## Security fixes
 

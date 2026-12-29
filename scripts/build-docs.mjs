@@ -98,7 +98,7 @@ const BLURB = {
   "slonbase-vs-appwrite": "slonbase and self-hosted Appwrite side by side: what you run, the database, permissions, functions and projects, and which to choose.",
   "slonbase-vs-postgrest": "A whole backend platform against a lean REST layer, with measured differences.",
   benchmarks: "Throughput, latency and footprint against PocketBase and PostgREST, with the method and caveats.",
-  installation: "Install slonbase on Linux with one command, or with Docker, .deb and .rpm packages, a binary, or the experimental macOS and Windows builds.",
+  installation: "Install slonbase on Linux with one command, or with Docker, .deb and .rpm packages, a binary, or the macOS and Windows builds for development.",
   dashboard: "A guide to the admin dashboard: each page, the command palette, the SQL console, settings, roles and API keys.",
   configuration: "Every slonbase server option, environment variable and application setting: database, storage, backups, mail, logs, rate limits and security.",
   deployment: "Run slonbase in production: TLS and reverse proxies, several instances behind a load balancer, PostgreSQL tuning, backups and monitoring.",
@@ -762,7 +762,7 @@ if (path.basename(out) === "docs") {
 
 > ${SUMMARY}
 
-Key facts: license Apache-2.0; written in Rust; needs PostgreSQL 15 or newer; Linux x86_64 and aarch64 (static binaries, .deb and .rpm packages, a Docker image), with experimental archives for macOS (Apple silicon) and Windows (x64); install with \`curl -fsSL ${SITE}/install.sh | sudo sh\`; current version ${version}. Website: ${SITE}/ . Source: ${REPO} .
+Key facts: license Apache-2.0; written in Rust; needs PostgreSQL 15 or newer; Linux x86_64 and aarch64 (static binaries, .deb and .rpm packages, a Docker image), with experimental archives, for development, for macOS (Apple silicon) and Windows (x64); install with \`curl -fsSL ${SITE}/install.sh | sudo sh\`; current version ${version}. Website: ${SITE}/ . Source: ${REPO} .
 
 ${groups.map((g) => `## ${g.title}\n\n${g.pages.map(line).join("\n")}`).join("\n\n")}
 

@@ -332,6 +332,7 @@ PLIST_END
     fi
     note "Config:     $CONFIG   Files and backups: $DATA"
     note "Upgrade:    run this command again"
+    note "This Mac install is for development: run servers on Linux  ->  $BASE_URL/docs/deployment/"
     if [ "$STARTED" = no ]; then
         note "There is no login session to start it in. Run: cd $(shell_word "$DATA") && $BIN serve"
     fi

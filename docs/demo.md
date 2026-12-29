@@ -67,4 +67,4 @@ A request the demo refuses answers `403` with "This isn't allowed in the demo si
 The demo shows the dashboard and the API. Released slonbase has none of these restrictions, so on an
 installation of your own you can use all of it, with your own data: the [quickstart](quickstart.md)
 takes a Linux server to a working backend in five minutes, and [installation](installation.md) covers
-Docker, packages, and the experimental macOS and Windows archives.
+Docker, packages, and the experimental macOS and Windows builds for development.

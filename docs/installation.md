@@ -421,7 +421,7 @@ seconds later.
 
 ## Windows
 
-**Experimental.** The archive is built for x64 Windows (10, 11 and Server 2019 or newer; Windows
+**Experimental, for development.** Run production servers on Linux. The archive is built for x64 Windows (10, 11 and Server 2019 or newer; Windows
 on Arm runs it through its emulation) and is **not signed**, so Windows may ask before it runs it,
 and you check the download yourself, as below. Releases from 2.7.0 carry the archive when
 its build succeeds: check the release's assets before you download.

@@ -59,7 +59,8 @@ dashboard's address and a generated password. If the machine has no PostgreSQL a
 offers one older than 15, as Ubuntu 22.04 does, it stops before installing anything.
 
 On a Mac it needs [Homebrew](https://brew.sh/) and is
-[experimental](docs/installation.md#macos): it installs the release's binary, not a package.
+[experimental](docs/installation.md#macos), for development: it installs the release's binary, not a
+package.
 
 slonbase then listens on the machine itself only. On a Linux server the script shows the SSH tunnel that opens the
 dashboard on your computer, and the [production guide](docs/deployment.md#reverse-proxy) covers HTTPS
@@ -85,7 +86,7 @@ and run the last line again. The dashboard is then at
 |---|---|
 | Hosting platforms | [Render](docs/platforms.md#render), [Railway](docs/platforms.md#railway), [Fly.io](docs/platforms.md#flyio), [Coolify](docs/platforms.md#coolify) and [Dokploy](docs/platforms.md#dokploy), with a PostgreSQL database (on Fly.io you create it separately) |
 | Packages | Signed [apt and dnf repositories](docs/installation.md#3-install-slonbase), for x86_64 and aarch64 |
-| Binaries | On the [releases](https://github.com/ayeshrodz/slonbase/releases) page: static ones for Linux, and experimental ones for [macOS](docs/installation.md#macos) (Apple silicon) and [Windows](docs/installation.md#windows) (x64) |
+| Binaries | On the [releases](https://github.com/ayeshrodz/slonbase/releases) page: static ones for Linux, and experimental ones, for development, for [macOS](docs/installation.md#macos) (Apple silicon) and [Windows](docs/installation.md#windows) (x64) |
 | Your own PostgreSQL | Any server from version 15, managed ones included: see [installation](docs/installation.md) |
 
 To look around first, open the [live demo](https://demo.slonbase.com/_/): the sign-in form is already
@@ -222,6 +223,8 @@ settings don't ([why it matters](docs/deployment.md#postgresql)).
 
 ## In production
 
+- **Run it on Linux:** the packages, the binaries or the Docker image. The macOS and Windows builds
+  are for development.
 - **Stable within a major version.** slonbase follows Semantic Versioning: the API, configuration,
   data, hooks and migrations keep working ([stability](docs/stability.md)). A fix can still change
   how something behaves, so read the [upgrade notes](docs/installation.md#upgrading) first. CI
