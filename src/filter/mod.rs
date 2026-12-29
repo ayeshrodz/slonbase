@@ -2,6 +2,8 @@
 //! collection API rules.
 
 pub mod compile;
+#[cfg(test)]
+mod fixed_sql;
 pub mod parser;
 pub mod sort;
 

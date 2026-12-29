@@ -13,6 +13,14 @@ changes, listed in its **Upgrading** section.
 - The SDK guides describe the JavaScript SDK 0.4.1 and the Python SDK 0.3.2, which fix security
   problems: upgrade your apps, and the version in the address if you load the SDK from a CDN.
 
+### Fixed
+
+- **Realtime after a failover (#620):** PostgreSQL can use transaction ids again after one, and
+  events could then be left out without a word. The streams now end when the database has restarted,
+  has recovered from a crash or is another one, so that clients reconnect and load their data again.
+  (Noticing a crash recovery needs `pg_stat_wal`, which any role can read unless that was taken
+  away.)
+
 ## [2.8.5] - 2026-12-28
 
 **Security fixes for sign-in, API rules and database passwords, and a steadier dashboard.** The

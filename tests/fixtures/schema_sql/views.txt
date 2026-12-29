@@ -1,0 +1,139 @@
+# Views and materialized views: made again rather than altered.
+# The lines starting with > are written by the test: see src/collections/fixed_statements.rs.
+
+# a view casts each column to the field's storage
+create: {"id": "pbc_1", "name": "titles", "type": "view", "viewQuery": "SELECT * FROM posts;  ", "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "n", "type": "number"},
+    {"id": "c", "name": "w", "type": "number", "storage": "bigint"},
+    {"id": "d", "name": "d", "type": "number", "storage": "decimal", "precision": 10, "scale": 2},
+    {"id": "e", "name": "flag", "type": "bool"},
+    {"id": "g", "name": "at", "type": "date"},
+    {"id": "h", "name": "tags", "type": "select", "values": ["x"], "maxSelect": 2},
+    {"id": "i", "name": "meta", "type": "json"},
+    {"id": "j", "name": "v", "type": "vector", "dimensions": 3, "metric": "l2"},
+    {"id": "k", "name": "area", "type": "geography"},
+    {"id": "l", "name": "place", "type": "geoPoint"} ] }
+> SET LOCAL search_path = slonbase, public
+> CREATE VIEW slonbase."titles" AS SELECT COALESCE((_q."id")::text, '') AS "id", COALESCE((_q."title")::text, '') AS "title", COALESCE((_q."n")::double precision, 0) AS "n", COALESCE((_q."w")::bigint, 0) AS "w", COALESCE((_q."d")::numeric, 0) AS "d", COALESCE((_q."flag")::boolean, FALSE) AS "flag", (_q."at")::timestamptz AS "at", COALESCE(to_jsonb(_q."tags"), '[]'::jsonb) AS "tags", to_jsonb(_q."meta") AS "meta", (_q."v")::vector(3) AS "v", (_q."area")::geography AS "area", to_jsonb(_q."place") AS "place"
+>     FROM (SELECT * FROM posts) _q
+
+# a materialized view has a unique index on id, and its own
+create: {"id": "pbc_1", "name": "titles", "type": "view", "viewQuery": "SELECT id, title FROM posts", "materialized": true, "indexes": ["CREATE INDEX `i_t` ON `titles` (`title`)"], "fields": [
+    {"id": "a", "name": "title", "type": "text"} ] }
+> SET LOCAL search_path = slonbase, public
+> CREATE MATERIALIZED VIEW slonbase."titles" AS SELECT COALESCE((_q."id")::text, '') AS "id", COALESCE((_q."title")::text, '') AS "title"
+>     FROM (SELECT id, title FROM posts) _q
+> CREATE UNIQUE INDEX "_matview_pbc_1" ON slonbase."titles" ("id")
+> CREATE INDEX "i_t" ON slonbase."titles" ("title")
+
+# a materialized view with an id too long for the index's name
+create: {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "titles", "type": "view", "viewQuery": "SELECT id, title FROM posts", "materialized": true, "fields": [
+    {"id": "a", "name": "title", "type": "text"} ] }
+> SET LOCAL search_path = slonbase, public
+> CREATE MATERIALIZED VIEW slonbase."titles" AS SELECT COALESCE((_q."id")::text, '') AS "id", COALESCE((_q."title")::text, '') AS "title"
+>     FROM (SELECT id, title FROM posts) _q
+> CREATE UNIQUE INDEX "_matview_11ee391211c6256460b6ed375957fadd" ON slonbase."titles" ("id")
+
+# drop a view
+drop: {"id": "pbc_1", "name": "titles", "type": "view", "viewQuery": "SELECT id, title FROM posts", "fields": [
+    {"id": "a", "name": "title", "type": "text"} ] }
+> DROP VIEW IF EXISTS slonbase."titles"
+
+# drop a materialized view
+drop: {"id": "pbc_1", "name": "titles", "type": "view", "viewQuery": "SELECT id, title FROM posts", "materialized": true, "fields": [
+    {"id": "a", "name": "title", "type": "text"} ] }
+> DROP MATERIALIZED VIEW IF EXISTS slonbase."titles"
+
+# a view is made again, even unchanged
+old: {"id": "pbc_1", "name": "titles", "type": "view", "viewQuery": "SELECT id, title FROM posts", "fields": [
+    {"id": "a", "name": "title", "type": "text"} ] }
+new: {"id": "pbc_1", "name": "titles", "type": "view", "viewQuery": "SELECT id, title FROM posts", "fields": [
+    {"id": "a", "name": "title", "type": "text"} ] }
+> DROP VIEW IF EXISTS slonbase."titles"
+> SET LOCAL search_path = slonbase, public
+> CREATE VIEW slonbase."titles" AS SELECT COALESCE((_q."id")::text, '') AS "id", COALESCE((_q."title")::text, '') AS "title"
+>     FROM (SELECT id, title FROM posts) _q
+
+# another query
+old: {"id": "pbc_1", "name": "titles", "type": "view", "viewQuery": "SELECT id, title FROM posts", "fields": [
+    {"id": "a", "name": "title", "type": "text"} ] }
+new: {"id": "pbc_1", "name": "titles", "type": "view", "viewQuery": "SELECT id, title FROM posts WHERE title != ''", "fields": [
+    {"id": "a", "name": "title", "type": "text"} ] }
+> DROP VIEW IF EXISTS slonbase."titles"
+> SET LOCAL search_path = slonbase, public
+> CREATE VIEW slonbase."titles" AS SELECT COALESCE((_q."id")::text, '') AS "id", COALESCE((_q."title")::text, '') AS "title"
+>     FROM (SELECT id, title FROM posts WHERE title != '') _q
+
+# a materialized view is kept when only rules change
+old: {"id": "pbc_1", "name": "titles", "type": "view", "viewQuery": "SELECT id, title FROM posts", "materialized": true, "fields": [
+    {"id": "a", "name": "title", "type": "text"} ] }
+new: {"id": "pbc_1", "name": "titles", "type": "view", "viewQuery": "SELECT id, title FROM posts", "listRule": "", "materialized": true, "fields": [
+    {"id": "a", "name": "title", "type": "text"} ] }
+> (no statements)
+
+# and made again for another query
+old: {"id": "pbc_1", "name": "titles", "type": "view", "viewQuery": "SELECT id, title FROM posts", "materialized": true, "fields": [
+    {"id": "a", "name": "title", "type": "text"} ] }
+new: {"id": "pbc_1", "name": "titles", "type": "view", "viewQuery": "SELECT id, title FROM posts LIMIT 1", "materialized": true, "fields": [
+    {"id": "a", "name": "title", "type": "text"} ] }
+> DROP MATERIALIZED VIEW IF EXISTS slonbase."titles"
+> SET LOCAL search_path = slonbase, public
+> CREATE MATERIALIZED VIEW slonbase."titles" AS SELECT COALESCE((_q."id")::text, '') AS "id", COALESCE((_q."title")::text, '') AS "title"
+>     FROM (SELECT id, title FROM posts LIMIT 1) _q
+> CREATE UNIQUE INDEX "_matview_pbc_1" ON slonbase."titles" ("id")
+
+# for another name
+old: {"id": "pbc_1", "name": "titles", "type": "view", "viewQuery": "SELECT id, title FROM posts", "materialized": true, "fields": [
+    {"id": "a", "name": "title", "type": "text"} ] }
+new: {"id": "pbc_1", "name": "names", "type": "view", "viewQuery": "SELECT id, title FROM posts", "materialized": true, "fields": [
+    {"id": "a", "name": "title", "type": "text"} ] }
+> DROP MATERIALIZED VIEW IF EXISTS slonbase."titles"
+> SET LOCAL search_path = slonbase, public
+> CREATE MATERIALIZED VIEW slonbase."names" AS SELECT COALESCE((_q."id")::text, '') AS "id", COALESCE((_q."title")::text, '') AS "title"
+>     FROM (SELECT id, title FROM posts) _q
+> CREATE UNIQUE INDEX "_matview_pbc_1" ON slonbase."names" ("id")
+
+# for other indexes
+old: {"id": "pbc_1", "name": "titles", "type": "view", "viewQuery": "SELECT id, title FROM posts", "materialized": true, "fields": [
+    {"id": "a", "name": "title", "type": "text"} ] }
+new: {"id": "pbc_1", "name": "titles", "type": "view", "viewQuery": "SELECT id, title FROM posts", "indexes": ["CREATE INDEX `i_t` ON `titles` (`title`)"], "materialized": true, "fields": [
+    {"id": "a", "name": "title", "type": "text"} ] }
+> DROP MATERIALIZED VIEW IF EXISTS slonbase."titles"
+> SET LOCAL search_path = slonbase, public
+> CREATE MATERIALIZED VIEW slonbase."titles" AS SELECT COALESCE((_q."id")::text, '') AS "id", COALESCE((_q."title")::text, '') AS "title"
+>     FROM (SELECT id, title FROM posts) _q
+> CREATE UNIQUE INDEX "_matview_pbc_1" ON slonbase."titles" ("id")
+> CREATE INDEX "i_t" ON slonbase."titles" ("title")
+
+# for another column type
+old: {"id": "pbc_1", "name": "titles", "type": "view", "viewQuery": "SELECT id, title FROM posts", "materialized": true, "fields": [
+    {"id": "a", "name": "title", "type": "text"} ] }
+new: {"id": "pbc_1", "name": "titles", "type": "view", "viewQuery": "SELECT id, title FROM posts", "materialized": true, "fields": [
+    {"id": "a", "name": "title", "type": "number"} ] }
+> DROP MATERIALIZED VIEW IF EXISTS slonbase."titles"
+> SET LOCAL search_path = slonbase, public
+> CREATE MATERIALIZED VIEW slonbase."titles" AS SELECT COALESCE((_q."id")::text, '') AS "id", COALESCE((_q."title")::double precision, 0) AS "title"
+>     FROM (SELECT id, title FROM posts) _q
+> CREATE UNIQUE INDEX "_matview_pbc_1" ON slonbase."titles" ("id")
+
+# a view becomes materialized
+old: {"id": "pbc_1", "name": "titles", "type": "view", "viewQuery": "SELECT id, title FROM posts", "fields": [
+    {"id": "a", "name": "title", "type": "text"} ] }
+new: {"id": "pbc_1", "name": "titles", "type": "view", "viewQuery": "SELECT id, title FROM posts", "materialized": true, "fields": [
+    {"id": "a", "name": "title", "type": "text"} ] }
+> DROP VIEW IF EXISTS slonbase."titles"
+> SET LOCAL search_path = slonbase, public
+> CREATE MATERIALIZED VIEW slonbase."titles" AS SELECT COALESCE((_q."id")::text, '') AS "id", COALESCE((_q."title")::text, '') AS "title"
+>     FROM (SELECT id, title FROM posts) _q
+> CREATE UNIQUE INDEX "_matview_pbc_1" ON slonbase."titles" ("id")
+
+# and back
+old: {"id": "pbc_1", "name": "titles", "type": "view", "viewQuery": "SELECT id, title FROM posts", "materialized": true, "fields": [
+    {"id": "a", "name": "title", "type": "text"} ] }
+new: {"id": "pbc_1", "name": "titles", "type": "view", "viewQuery": "SELECT id, title FROM posts", "fields": [
+    {"id": "a", "name": "title", "type": "text"} ] }
+> DROP MATERIALIZED VIEW IF EXISTS slonbase."titles"
+> SET LOCAL search_path = slonbase, public
+> CREATE VIEW slonbase."titles" AS SELECT COALESCE((_q."id")::text, '') AS "id", COALESCE((_q."title")::text, '') AS "title"
+>     FROM (SELECT id, title FROM posts) _q

@@ -1,0 +1,131 @@
+# The realtime and history triggers, and what the recorded history follows.
+# The lines starting with > are written by the test: see src/collections/fixed_statements.rs.
+
+# secret, date and decimal columns, with history
+create: {"id": "pbc_1", "name": "posts", "history": {}, "fields": [
+    {"id": "p", "name": "secret", "type": "password"},
+    {"id": "a", "name": "at", "type": "date"},
+    {"id": "d", "name": "price", "type": "number", "storage": "decimal", "precision": 9, "scale": 2},
+    {"id": "t", "name": "title", "type": "text"} ] }
+> CREATE TABLE slonbase."posts" ("id" TEXT PRIMARY KEY, "secret" TEXT NOT NULL DEFAULT '', "at" TIMESTAMPTZ, "price" NUMERIC(9, 2) NOT NULL DEFAULT 0, "title" TEXT NOT NULL DEFAULT '', _seq BIGINT GENERATED ALWAYS AS IDENTITY)
+> CREATE INDEX "_seq_pbc_1" ON slonbase."posts" (_seq)
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{"secret"}', '{"at"}', '{"price"}')
+> CREATE OR REPLACE TRIGGER _slonbase_history AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_history('pbc_1', '{"secret"}', '{"at"}', '{"price"}')
+
+# vectors and geographies
+create: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "v", "name": "v", "type": "vector", "dimensions": 2, "metric": "ip"},
+    {"id": "g", "name": "g", "type": "geography"} ] }
+> CREATE TABLE slonbase."posts" ("id" TEXT PRIMARY KEY, "v" vector(2), "g" geography(Geometry, 4326), _seq BIGINT GENERATED ALWAYS AS IDENTITY)
+> CREATE INDEX "_seq_pbc_1" ON slonbase."posts" (_seq)
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{}', '{}', '{"v"}', '{"g"}')
+
+# a geography alone
+create: {"id": "pbc_1", "name": "posts", "history": {}, "fields": [
+    {"id": "g", "name": "g", "type": "geography"} ] }
+> CREATE TABLE slonbase."posts" ("id" TEXT PRIMARY KEY, "g" geography(Geometry, 4326), _seq BIGINT GENERATED ALWAYS AS IDENTITY)
+> CREATE INDEX "_seq_pbc_1" ON slonbase."posts" (_seq)
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{}', '{}', '{}', '{"g"}')
+> CREATE OR REPLACE TRIGGER _slonbase_history AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_history('pbc_1', '{}', '{}', '{}')
+
+# history turned on
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "p", "name": "secret", "type": "password"},
+    {"id": "a", "name": "at", "type": "date"},
+    {"id": "d", "name": "price", "type": "number", "storage": "decimal", "precision": 9, "scale": 2},
+    {"id": "t", "name": "title", "type": "text"} ] }
+new: {"id": "pbc_1", "name": "posts", "history": {}, "fields": [
+    {"id": "p", "name": "secret", "type": "password"},
+    {"id": "a", "name": "at", "type": "date"},
+    {"id": "d", "name": "price", "type": "number", "storage": "decimal", "precision": 9, "scale": 2},
+    {"id": "t", "name": "title", "type": "text"} ] }
+> CREATE OR REPLACE TRIGGER _slonbase_history AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_history('pbc_1', '{"secret"}', '{"at"}', '{"price"}')
+
+# history turned off
+old: {"id": "pbc_1", "name": "posts", "history": {}, "fields": [
+    {"id": "p", "name": "secret", "type": "password"},
+    {"id": "a", "name": "at", "type": "date"},
+    {"id": "d", "name": "price", "type": "number", "storage": "decimal", "precision": 9, "scale": 2},
+    {"id": "t", "name": "title", "type": "text"} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "p", "name": "secret", "type": "password"},
+    {"id": "a", "name": "at", "type": "date"},
+    {"id": "d", "name": "price", "type": "number", "storage": "decimal", "precision": 9, "scale": 2},
+    {"id": "t", "name": "title", "type": "text"} ] }
+> DROP TRIGGER IF EXISTS _slonbase_history ON slonbase."posts"
+
+# history retention alone
+old: {"id": "pbc_1", "name": "posts", "history": {}, "fields": [
+    {"id": "p", "name": "secret", "type": "password"},
+    {"id": "a", "name": "at", "type": "date"},
+    {"id": "d", "name": "price", "type": "number", "storage": "decimal", "precision": 9, "scale": 2},
+    {"id": "t", "name": "title", "type": "text"} ] }
+new: {"id": "pbc_1", "name": "posts", "history": {"retentionDays": 3}, "fields": [
+    {"id": "p", "name": "secret", "type": "password"},
+    {"id": "a", "name": "at", "type": "date"},
+    {"id": "d", "name": "price", "type": "number", "storage": "decimal", "precision": 9, "scale": 2},
+    {"id": "t", "name": "title", "type": "text"} ] }
+> (no statements)
+
+# a date column added
+old: {"id": "pbc_1", "name": "posts", "history": {}, "fields": [
+    {"id": "t", "name": "title", "type": "text"} ] }
+new: {"id": "pbc_1", "name": "posts", "history": {}, "fields": [
+    {"id": "t", "name": "title", "type": "text"},
+    {"id": "a", "name": "at", "type": "date"} ] }
+> ALTER TABLE slonbase."posts" ADD COLUMN "at" TIMESTAMPTZ
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{"at"}')
+> CREATE OR REPLACE TRIGGER _slonbase_history AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_history('pbc_1', '{}', '{"at"}', '{}')
+
+# fields renamed and removed, their history with them
+old: {"id": "pbc_1", "name": "posts", "history": {}, "fields": [
+    {"id": "p", "name": "secret", "type": "password"},
+    {"id": "a", "name": "at", "type": "date"},
+    {"id": "d", "name": "price", "type": "number", "storage": "decimal", "precision": 9, "scale": 2},
+    {"id": "t", "name": "title", "type": "text"} ] }
+new: {"id": "pbc_1", "name": "posts", "history": {}, "fields": [
+    {"id": "a", "name": "when", "type": "date"},
+    {"id": "t", "name": "title", "type": "text"} ] }
+> ALTER TABLE slonbase."posts" DROP COLUMN "secret", DROP COLUMN "price"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "at" TO "_tmp_a"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "_tmp_a" TO "when"
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{"when"}')
+> CREATE OR REPLACE TRIGGER _slonbase_history AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_history('pbc_1', '{}', '{"when"}', '{}')
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"secret":null,"at":"when","price":null}'), after = _slonbase.history_fields(after, '{"secret":null,"at":"when","price":null}')
+>     WHERE collection_id = 'pbc_1'
+
+# renamed fields while history is off
+old: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "t", "name": "title", "type": "text"} ] }
+new: {"id": "pbc_1", "name": "posts", "fields": [
+    {"id": "t", "name": "heading", "type": "text"} ] }
+> ALTER TABLE slonbase."posts" RENAME COLUMN "title" TO "_tmp_t"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "_tmp_t" TO "heading"
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"title":"heading"}'), after = _slonbase.history_fields(after, '{"title":"heading"}')
+>     WHERE collection_id = 'pbc_1'
+
+# another id
+old: {"id": "pbc_o'1", "name": "posts", "history": {}, "fields": [
+    {"id": "p", "name": "secret", "type": "password"},
+    {"id": "a", "name": "at", "type": "date"},
+    {"id": "d", "name": "price", "type": "number", "storage": "decimal", "precision": 9, "scale": 2},
+    {"id": "t", "name": "title", "type": "text"} ] }
+new: {"id": "pbc_o'2", "name": "posts", "history": {}, "fields": [
+    {"id": "p", "name": "secret", "type": "password"},
+    {"id": "a", "name": "at", "type": "date"},
+    {"id": "d", "name": "price", "type": "number", "storage": "decimal", "precision": 9, "scale": 2},
+    {"id": "t", "name": "title", "type": "text"} ] }
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_o''2', '{"secret"}', '{"at"}', '{"price"}')
+> CREATE OR REPLACE TRIGGER _slonbase_history AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_history('pbc_o''2', '{"secret"}', '{"at"}', '{"price"}')

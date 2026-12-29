@@ -1,0 +1,276 @@
+# Indexes: made with the table, added, removed, changed, and made again for what they read.
+# The lines starting with > are written by the test: see src/collections/fixed_statements.rs.
+
+# every form
+create: {"id": "pbc_1", "name": "posts", "indexes": ["CREATE INDEX `i_title` ON `posts` (`title`)", "CREATE UNIQUE INDEX `u_title_views` ON `posts` (`title`, `views` DESC)", "CREATE UNIQUE INDEX `u_nocase` ON `posts` (`title` COLLATE NOCASE)", "CREATE INDEX `i_lower` ON `posts` (lower(`title`))", "CREATE INDEX `i_json` ON `posts` (JSON_EXTRACT(`meta`, '$.a.b'))", "CREATE INDEX `i_arrow` ON `posts` (`meta` ->> 'color' COLLATE NOCASE)", "CREATE INDEX `i_at` ON `posts` (`at`)", "CREATE INDEX `i_at_desc` ON `posts` (`at` DESC)", "CREATE INDEX `i_tags` ON `posts` USING gin (`tags` jsonb_path_ops)", "CREATE INDEX `i_trgm` ON `posts` USING gin (`title` gin_trgm_ops)", "CREATE INDEX `i_place` ON `posts` USING gist (`place`)", "CREATE INDEX `i_area` ON `posts` USING gist (`area`)", "CREATE INDEX `i_vec` ON `posts` USING hnsw (`embedding` vector_l2_ops)", "CREATE INDEX `i_brin` ON `posts` USING brin (`views`)", "CREATE INDEX `i_hash` ON `posts` USING hash (`title`)", "CREATE INDEX `i_fts` ON `posts` USING gin (fts('english', `title`, `body`))", "CREATE INDEX `i_include` ON `posts` (`title`) INCLUDE (`views`)", "CREATE INDEX `i_partial` ON `posts` (`views`) WHERE `title` != '' AND `views` > 0"], "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "body", "type": "text"},
+    {"id": "c", "name": "views", "type": "number"},
+    {"id": "d", "name": "meta", "type": "json"},
+    {"id": "e", "name": "at", "type": "date"},
+    {"id": "g", "name": "place", "type": "geoPoint"},
+    {"id": "h", "name": "embedding", "type": "vector", "dimensions": 3, "metric": "l2"},
+    {"id": "i", "name": "tags", "type": "select", "values": ["x"], "maxSelect": 3},
+    {"id": "j", "name": "area", "type": "geography"},
+    {"id": "k", "name": "code", "type": "text", "caseInsensitive": true} ] }
+> CREATE COLLATION IF NOT EXISTS _slonbase.case_insensitive (provider = icu, locale = 'und-u-ks-level2', deterministic = false)
+> CREATE TABLE slonbase."posts" ("id" TEXT PRIMARY KEY, "title" TEXT NOT NULL DEFAULT '', "body" TEXT NOT NULL DEFAULT '', "views" DOUBLE PRECISION NOT NULL DEFAULT 0, "meta" JSONB, "at" TIMESTAMPTZ, "place" JSONB NOT NULL DEFAULT '{"lon":0,"lat":0}', "embedding" vector(3), "tags" JSONB NOT NULL DEFAULT '[]', "area" geography(Geometry, 4326), "code" TEXT COLLATE _slonbase.case_insensitive NOT NULL DEFAULT '', _seq BIGINT GENERATED ALWAYS AS IDENTITY)
+> CREATE INDEX "_seq_pbc_1" ON slonbase."posts" (_seq)
+> CREATE INDEX "i_title" ON slonbase."posts" ("title")
+> CREATE UNIQUE INDEX "u_title_views" ON slonbase."posts" ("title", "views" DESC)
+> CREATE UNIQUE INDEX "u_nocase" ON slonbase."posts" (lower("title"))
+> CREATE INDEX "i_lower" ON slonbase."posts" (lower("title"))
+> CREATE INDEX "i_json" ON slonbase."posts" (("meta" #>> '{"a","b"}'::text[]))
+> CREATE INDEX "i_arrow" ON slonbase."posts" (lower(("meta" #>> '{"color"}'::text[])))
+> CREATE INDEX "i_at" ON slonbase."posts" ("at" NULLS FIRST)
+> CREATE INDEX "i_at_desc" ON slonbase."posts" ("at" DESC NULLS LAST)
+> CREATE INDEX "i_tags" ON slonbase."posts" USING gin ("tags" jsonb_path_ops)
+> CREATE INDEX "i_trgm" ON slonbase."posts" USING gin ("title" gin_trgm_ops)
+> CREATE INDEX "i_place" ON slonbase."posts" USING gist ((point(_slonbase.to_num("place" ->> 'lon'), _slonbase.to_num("place" ->> 'lat'))))
+> CREATE INDEX "i_area" ON slonbase."posts" USING gist ("area")
+> CREATE INDEX "i_vec" ON slonbase."posts" USING hnsw ("embedding" vector_l2_ops)
+> CREATE INDEX "i_brin" ON slonbase."posts" USING brin ("views")
+> CREATE INDEX "i_hash" ON slonbase."posts" USING hash ("title")
+> CREATE INDEX "i_fts" ON slonbase."posts" USING gin ((setweight(to_tsvector('english'::regconfig, coalesce("title", '')), 'A') || setweight(to_tsvector('english'::regconfig, coalesce("body", '')), 'B')))
+> CREATE INDEX "i_include" ON slonbase."posts" ("title") INCLUDE ("views")
+> CREATE INDEX "i_partial" ON slonbase."posts" ("views") WHERE "title" <> '' AND "views" > 0
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."posts" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{"at"}', '{}', '{"embedding"}', '{"area"}')
+
+# add
+old: {"id": "pbc_1", "name": "posts", "indexes": [], "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "body", "type": "text"},
+    {"id": "c", "name": "views", "type": "number"},
+    {"id": "d", "name": "meta", "type": "json"},
+    {"id": "e", "name": "at", "type": "date"},
+    {"id": "g", "name": "place", "type": "geoPoint"},
+    {"id": "h", "name": "embedding", "type": "vector", "dimensions": 3, "metric": "l2"},
+    {"id": "i", "name": "tags", "type": "select", "values": ["x"], "maxSelect": 3},
+    {"id": "j", "name": "area", "type": "geography"} ] }
+new: {"id": "pbc_1", "name": "posts", "indexes": ["CREATE INDEX `i_title` ON `posts` (`title`)"], "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "body", "type": "text"},
+    {"id": "c", "name": "views", "type": "number"},
+    {"id": "d", "name": "meta", "type": "json"},
+    {"id": "e", "name": "at", "type": "date"},
+    {"id": "g", "name": "place", "type": "geoPoint"},
+    {"id": "h", "name": "embedding", "type": "vector", "dimensions": 3, "metric": "l2"},
+    {"id": "i", "name": "tags", "type": "select", "values": ["x"], "maxSelect": 3},
+    {"id": "j", "name": "area", "type": "geography"} ] }
+> CREATE INDEX "i_title" ON slonbase."posts" ("title")
+
+# remove
+old: {"id": "pbc_1", "name": "posts", "indexes": ["CREATE INDEX `i_title` ON `posts` (`title`)"], "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "body", "type": "text"},
+    {"id": "c", "name": "views", "type": "number"},
+    {"id": "d", "name": "meta", "type": "json"},
+    {"id": "e", "name": "at", "type": "date"},
+    {"id": "g", "name": "place", "type": "geoPoint"},
+    {"id": "h", "name": "embedding", "type": "vector", "dimensions": 3, "metric": "l2"},
+    {"id": "i", "name": "tags", "type": "select", "values": ["x"], "maxSelect": 3},
+    {"id": "j", "name": "area", "type": "geography"} ] }
+new: {"id": "pbc_1", "name": "posts", "indexes": [], "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "body", "type": "text"},
+    {"id": "c", "name": "views", "type": "number"},
+    {"id": "d", "name": "meta", "type": "json"},
+    {"id": "e", "name": "at", "type": "date"},
+    {"id": "g", "name": "place", "type": "geoPoint"},
+    {"id": "h", "name": "embedding", "type": "vector", "dimensions": 3, "metric": "l2"},
+    {"id": "i", "name": "tags", "type": "select", "values": ["x"], "maxSelect": 3},
+    {"id": "j", "name": "area", "type": "geography"} ] }
+> DROP INDEX IF EXISTS slonbase."i_title"
+
+# change
+old: {"id": "pbc_1", "name": "posts", "indexes": ["CREATE INDEX `i_title` ON `posts` (`title`)"], "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "body", "type": "text"},
+    {"id": "c", "name": "views", "type": "number"},
+    {"id": "d", "name": "meta", "type": "json"},
+    {"id": "e", "name": "at", "type": "date"},
+    {"id": "g", "name": "place", "type": "geoPoint"},
+    {"id": "h", "name": "embedding", "type": "vector", "dimensions": 3, "metric": "l2"},
+    {"id": "i", "name": "tags", "type": "select", "values": ["x"], "maxSelect": 3},
+    {"id": "j", "name": "area", "type": "geography"} ] }
+new: {"id": "pbc_1", "name": "posts", "indexes": ["CREATE UNIQUE INDEX `i_title` ON `posts` (`title`)"], "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "body", "type": "text"},
+    {"id": "c", "name": "views", "type": "number"},
+    {"id": "d", "name": "meta", "type": "json"},
+    {"id": "e", "name": "at", "type": "date"},
+    {"id": "g", "name": "place", "type": "geoPoint"},
+    {"id": "h", "name": "embedding", "type": "vector", "dimensions": 3, "metric": "l2"},
+    {"id": "i", "name": "tags", "type": "select", "values": ["x"], "maxSelect": 3},
+    {"id": "j", "name": "area", "type": "geography"} ] }
+> DROP INDEX IF EXISTS slonbase."i_title"
+> CREATE UNIQUE INDEX "i_title" ON slonbase."posts" ("title")
+
+# the same written in another way
+old: {"id": "pbc_1", "name": "posts", "indexes": ["CREATE INDEX `i_title` ON `posts` (`title`)"], "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "body", "type": "text"},
+    {"id": "c", "name": "views", "type": "number"},
+    {"id": "d", "name": "meta", "type": "json"},
+    {"id": "e", "name": "at", "type": "date"},
+    {"id": "g", "name": "place", "type": "geoPoint"},
+    {"id": "h", "name": "embedding", "type": "vector", "dimensions": 3, "metric": "l2"},
+    {"id": "i", "name": "tags", "type": "select", "values": ["x"], "maxSelect": 3},
+    {"id": "j", "name": "area", "type": "geography"} ] }
+new: {"id": "pbc_1", "name": "posts", "indexes": ["create index i_title on posts (\"title\" ASC);"], "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "body", "type": "text"},
+    {"id": "c", "name": "views", "type": "number"},
+    {"id": "d", "name": "meta", "type": "json"},
+    {"id": "e", "name": "at", "type": "date"},
+    {"id": "g", "name": "place", "type": "geoPoint"},
+    {"id": "h", "name": "embedding", "type": "vector", "dimensions": 3, "metric": "l2"},
+    {"id": "i", "name": "tags", "type": "select", "values": ["x"], "maxSelect": 3},
+    {"id": "j", "name": "area", "type": "geography"} ] }
+> (no statements)
+
+# the column they are on is exchanged with another
+old: {"id": "pbc_1", "name": "posts", "indexes": ["CREATE INDEX `i_title` ON `posts` (`title`)", "CREATE INDEX `i_fts` ON `posts` USING gin (fts('english', `title`, `body`))", "CREATE INDEX `i_include` ON `posts` (`title`) INCLUDE (`views`)", "CREATE INDEX `i_partial` ON `posts` (`views`) WHERE `title` != '' AND `views` > 0", "CREATE INDEX `i_other` ON `posts` (`at`)"], "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "body", "type": "text"},
+    {"id": "c", "name": "views", "type": "number"},
+    {"id": "d", "name": "meta", "type": "json"},
+    {"id": "e", "name": "at", "type": "date"},
+    {"id": "g", "name": "place", "type": "geoPoint"},
+    {"id": "h", "name": "embedding", "type": "vector", "dimensions": 3, "metric": "l2"},
+    {"id": "i", "name": "tags", "type": "select", "values": ["x"], "maxSelect": 3},
+    {"id": "j", "name": "area", "type": "geography"} ] }
+new: {"id": "pbc_1", "name": "posts", "indexes": ["CREATE INDEX `i_title` ON `posts` (`title`)", "CREATE INDEX `i_fts` ON `posts` USING gin (fts('english', `title`, `body`))", "CREATE INDEX `i_include` ON `posts` (`title`) INCLUDE (`views`)", "CREATE INDEX `i_partial` ON `posts` (`views`) WHERE `title` != '' AND `views` > 0", "CREATE INDEX `i_other` ON `posts` (`at`)"], "fields": [
+    {"id": "a", "name": "body", "type": "text"},
+    {"id": "b", "name": "title", "type": "text"},
+    {"id": "c", "name": "views", "type": "number"},
+    {"id": "d", "name": "meta", "type": "json"},
+    {"id": "e", "name": "at", "type": "date"},
+    {"id": "g", "name": "place", "type": "geoPoint"},
+    {"id": "h", "name": "embedding", "type": "vector", "dimensions": 3, "metric": "l2"},
+    {"id": "i", "name": "tags", "type": "select", "values": ["x"], "maxSelect": 3},
+    {"id": "j", "name": "area", "type": "geography"} ] }
+> DROP INDEX IF EXISTS slonbase."i_title"
+> DROP INDEX IF EXISTS slonbase."i_fts"
+> DROP INDEX IF EXISTS slonbase."i_include"
+> DROP INDEX IF EXISTS slonbase."i_partial"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "title" TO "_tmp_a"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "body" TO "_tmp_b"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "_tmp_a" TO "body"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "_tmp_b" TO "title"
+> CREATE INDEX "i_title" ON slonbase."posts" ("title")
+> CREATE INDEX "i_fts" ON slonbase."posts" USING gin ((setweight(to_tsvector('english'::regconfig, coalesce("title", '')), 'A') || setweight(to_tsvector('english'::regconfig, coalesce("body", '')), 'B')))
+> CREATE INDEX "i_include" ON slonbase."posts" ("title") INCLUDE ("views")
+> CREATE INDEX "i_partial" ON slonbase."posts" ("views") WHERE "title" <> '' AND "views" > 0
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"title":"body","body":"title"}'), after = _slonbase.history_fields(after, '{"title":"body","body":"title"}')
+>     WHERE collection_id = 'pbc_1'
+
+# a column an fts() index searches beside the first takes another name
+old: {"id": "pbc_1", "name": "posts", "indexes": ["CREATE INDEX `i_fts` ON `posts` USING gin (fts('english', `title`, `body`))"], "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "body", "type": "text"},
+    {"id": "c", "name": "views", "type": "number"},
+    {"id": "d", "name": "meta", "type": "json"},
+    {"id": "e", "name": "at", "type": "date"},
+    {"id": "g", "name": "place", "type": "geoPoint"},
+    {"id": "h", "name": "embedding", "type": "vector", "dimensions": 3, "metric": "l2"},
+    {"id": "i", "name": "tags", "type": "select", "values": ["x"], "maxSelect": 3},
+    {"id": "j", "name": "area", "type": "geography"} ] }
+new: {"id": "pbc_1", "name": "posts", "indexes": ["CREATE INDEX `i_fts` ON `posts` USING gin (fts('english', `title`, `body`))"], "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "text", "type": "text"},
+    {"id": "z", "name": "body", "type": "text"},
+    {"id": "c", "name": "views", "type": "number"},
+    {"id": "d", "name": "meta", "type": "json"},
+    {"id": "e", "name": "at", "type": "date"},
+    {"id": "g", "name": "place", "type": "geoPoint"},
+    {"id": "h", "name": "embedding", "type": "vector", "dimensions": 3, "metric": "l2"},
+    {"id": "i", "name": "tags", "type": "select", "values": ["x"], "maxSelect": 3},
+    {"id": "j", "name": "area", "type": "geography"} ] }
+> DROP INDEX IF EXISTS slonbase."i_fts"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "body" TO "_tmp_b"
+> ALTER TABLE slonbase."posts" RENAME COLUMN "_tmp_b" TO "text"
+> ALTER TABLE slonbase."posts" ADD COLUMN "body" TEXT NOT NULL DEFAULT ''
+> CREATE INDEX "i_fts" ON slonbase."posts" USING gin ((setweight(to_tsvector('english'::regconfig, coalesce("title", '')), 'A') || setweight(to_tsvector('english'::regconfig, coalesce("body", '')), 'B')))
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"body":"text"}'), after = _slonbase.history_fields(after, '{"body":"text"}')
+>     WHERE collection_id = 'pbc_1'
+
+# a covered column is another field
+old: {"id": "pbc_1", "name": "posts", "indexes": ["CREATE INDEX `i_include` ON `posts` (`title`) INCLUDE (`views`)"], "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "body", "type": "text"},
+    {"id": "c", "name": "views", "type": "number"},
+    {"id": "d", "name": "meta", "type": "json"},
+    {"id": "e", "name": "at", "type": "date"},
+    {"id": "g", "name": "place", "type": "geoPoint"},
+    {"id": "h", "name": "embedding", "type": "vector", "dimensions": 3, "metric": "l2"},
+    {"id": "i", "name": "tags", "type": "select", "values": ["x"], "maxSelect": 3},
+    {"id": "j", "name": "area", "type": "geography"} ] }
+new: {"id": "pbc_1", "name": "posts", "indexes": ["CREATE INDEX `i_include` ON `posts` (`title`) INCLUDE (`views`)"], "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "body", "type": "text"},
+    {"id": "d", "name": "meta", "type": "json"},
+    {"id": "e", "name": "at", "type": "date"},
+    {"id": "g", "name": "place", "type": "geoPoint"},
+    {"id": "h", "name": "embedding", "type": "vector", "dimensions": 3, "metric": "l2"},
+    {"id": "i", "name": "tags", "type": "select", "values": ["x"], "maxSelect": 3},
+    {"id": "j", "name": "area", "type": "geography"},
+    {"id": "z", "name": "views", "type": "number"} ] }
+> DROP INDEX IF EXISTS slonbase."i_include"
+> ALTER TABLE slonbase."posts" DROP COLUMN "views"
+> ALTER TABLE slonbase."posts" ADD COLUMN "views" DOUBLE PRECISION NOT NULL DEFAULT 0
+> CREATE INDEX "i_include" ON slonbase."posts" ("title") INCLUDE ("views")
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"views":null}'), after = _slonbase.history_fields(after, '{"views":null}')
+>     WHERE collection_id = 'pbc_1'
+
+# a column of the condition is another field
+old: {"id": "pbc_1", "name": "posts", "indexes": ["CREATE INDEX `i_partial` ON `posts` (`views`) WHERE `title` != '' AND `views` > 0"], "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "body", "type": "text"},
+    {"id": "c", "name": "views", "type": "number"},
+    {"id": "d", "name": "meta", "type": "json"},
+    {"id": "e", "name": "at", "type": "date"},
+    {"id": "g", "name": "place", "type": "geoPoint"},
+    {"id": "h", "name": "embedding", "type": "vector", "dimensions": 3, "metric": "l2"},
+    {"id": "i", "name": "tags", "type": "select", "values": ["x"], "maxSelect": 3},
+    {"id": "j", "name": "area", "type": "geography"} ] }
+new: {"id": "pbc_1", "name": "posts", "indexes": ["CREATE INDEX `i_partial` ON `posts` (`views`) WHERE `title` != '' AND `views` > 0"], "fields": [
+    {"id": "z", "name": "title", "type": "text"},
+    {"id": "b", "name": "body", "type": "text"},
+    {"id": "c", "name": "views", "type": "number"},
+    {"id": "d", "name": "meta", "type": "json"},
+    {"id": "e", "name": "at", "type": "date"},
+    {"id": "g", "name": "place", "type": "geoPoint"},
+    {"id": "h", "name": "embedding", "type": "vector", "dimensions": 3, "metric": "l2"},
+    {"id": "i", "name": "tags", "type": "select", "values": ["x"], "maxSelect": 3},
+    {"id": "j", "name": "area", "type": "geography"} ] }
+> DROP INDEX IF EXISTS slonbase."i_partial"
+> ALTER TABLE slonbase."posts" DROP COLUMN "title"
+> ALTER TABLE slonbase."posts" ADD COLUMN "title" TEXT NOT NULL DEFAULT ''
+> CREATE INDEX "i_partial" ON slonbase."posts" ("views") WHERE "title" <> '' AND "views" > 0
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"title":null}'), after = _slonbase.history_fields(after, '{"title":null}')
+>     WHERE collection_id = 'pbc_1'
+
+# the collection is renamed
+old: {"id": "pbc_1", "name": "posts", "indexes": ["CREATE INDEX `i_title` ON `posts` (`title`)"], "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "body", "type": "text"},
+    {"id": "c", "name": "views", "type": "number"},
+    {"id": "d", "name": "meta", "type": "json"},
+    {"id": "e", "name": "at", "type": "date"},
+    {"id": "g", "name": "place", "type": "geoPoint"},
+    {"id": "h", "name": "embedding", "type": "vector", "dimensions": 3, "metric": "l2"},
+    {"id": "i", "name": "tags", "type": "select", "values": ["x"], "maxSelect": 3},
+    {"id": "j", "name": "area", "type": "geography"} ] }
+new: {"id": "pbc_1", "name": "articles", "indexes": ["CREATE INDEX `i_title` ON `articles` (`title`)"], "fields": [
+    {"id": "a", "name": "title", "type": "text"},
+    {"id": "b", "name": "body", "type": "text"},
+    {"id": "c", "name": "views", "type": "number"},
+    {"id": "d", "name": "meta", "type": "json"},
+    {"id": "e", "name": "at", "type": "date"},
+    {"id": "g", "name": "place", "type": "geoPoint"},
+    {"id": "h", "name": "embedding", "type": "vector", "dimensions": 3, "metric": "l2"},
+    {"id": "i", "name": "tags", "type": "select", "values": ["x"], "maxSelect": 3},
+    {"id": "j", "name": "area", "type": "geography"} ] }
+> ALTER TABLE slonbase."posts" RENAME TO "articles"

@@ -63,6 +63,11 @@ The S3 tests also need an S3-compatible server (MinIO works):
 The TimescaleDB tests need a server with it preloaded (the `timescale/timescaledb` image works),
 named by `SLONBASE_TEST_TIMESCALEDB_DATABASE_URL`.
 
+The SQL behind filters, sorts and schema changes is stored in `tests/fixtures/filter_sql/` and
+`tests/fixtures/schema_sql/`, and unit tests compare it. After a change to it on purpose, or
+after adding a case, run `UPDATE_FIXED_SQL=1 cargo test --lib` to write the results, and review
+the difference.
+
 The compatibility suite runs the official PocketBase SDK against a running server, and is
 expected to pass against both slonbase and PocketBase:
 
@@ -85,6 +90,7 @@ build step. See [ui/README.md](ui/README.md).
   cargo clippy --all-targets --locked -- -D warnings
   cargo test         # or: cargo nextest run && cargo test --doc  (cargo install cargo-nextest; about twice as fast)
   cargo audit        # known vulnerabilities in dependencies (cargo install cargo-audit)
+  python3 scripts/check-structure.py           # layers, long functions and files (see below)
   node scripts/build-docs.mjs /tmp/docs        # when you change docs/: links and headings
   DATABASE_URL='postgres://...' ui/test/run.sh  # when you change the dashboard (ui/); see the script
   ```
@@ -108,6 +114,21 @@ build step. See [ui/README.md](ui/README.md).
   pull request whose author can't explain it may be closed.
 
 Please follow the [code of conduct](CODE_OF_CONDUCT.md).
+
+## Structure check
+
+`scripts/check-structure.py` (Python 3, no packages) keeps three rules for the code in `src/`:
+
+- A module uses only its own layer and the layers below it. The layers are listed, lowest first,
+  in `LAYERS` in the script. A new top-level module goes into one of them.
+- A function has at most 100 lines, not counting comments, blank lines and unit tests.
+- A file has at most 1,200 lines, everything included.
+
+Code that already breaks a rule is listed in `.github/structure-baseline`, and CI fails on
+anything new. It also fails on a line that is no longer needed: when you fix one, delete it from
+the file (the check names it), so the list only gets shorter. If you move or rename listed code,
+`--write` makes the file again; look at the diff before you commit it. `--report` prints the
+figures and everything over the limits.
 
 ## Signing off your commits
 

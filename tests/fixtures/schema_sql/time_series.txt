@@ -1,0 +1,184 @@
+# Time series, as of 2024-11-15: the current period and three ahead.
+# The lines starting with > are written by the test: see src/collections/fixed_statements.rs.
+
+# by month
+create: {"id": "pbc_1", "name": "readings", "timeSeries": {"field": "at", "interval": "month"}, "fields": [
+    {"id": "a", "name": "at", "type": "date", "required": true},
+    {"id": "b", "name": "label", "type": "text"} ] }
+> CREATE SEQUENCE slonbase."_ts_pbc_1_seq"
+> CREATE TABLE slonbase."readings" ("id" TEXT, "at" TIMESTAMPTZ, "label" TEXT NOT NULL DEFAULT '', _seq BIGINT NOT NULL DEFAULT nextval('slonbase."_ts_pbc_1_seq"'), PRIMARY KEY ("id", "at")) PARTITION BY RANGE ("at")
+> CREATE INDEX "_seq_pbc_1" ON slonbase."readings" (_seq)
+> ALTER SEQUENCE slonbase."_ts_pbc_1_seq" OWNED BY slonbase."readings"._seq
+> CREATE TABLE slonbase."_ts_pbc_1_default" PARTITION OF slonbase."readings" DEFAULT
+> CREATE TABLE slonbase."_ts_pbc_1_20241101" PARTITION OF slonbase."readings" FOR VALUES
+>     FROM ('2024-11-01 00:00:00+00') TO ('2024-12-01 00:00:00+00')
+> CREATE TABLE slonbase."_ts_pbc_1_20241201" PARTITION OF slonbase."readings" FOR VALUES
+>     FROM ('2024-12-01 00:00:00+00') TO ('2025-01-01 00:00:00+00')
+> CREATE TABLE slonbase."_ts_pbc_1_20250101" PARTITION OF slonbase."readings" FOR VALUES
+>     FROM ('2025-01-01 00:00:00+00') TO ('2025-02-01 00:00:00+00')
+> CREATE TABLE slonbase."_ts_pbc_1_20250201" PARTITION OF slonbase."readings" FOR VALUES
+>     FROM ('2025-02-01 00:00:00+00') TO ('2025-03-01 00:00:00+00')
+> CREATE TRIGGER _slonbase_time BEFORE UPDATE ON slonbase."readings" FOR EACH ROW
+>     WHEN (date_trunc('milliseconds', OLD."at") IS DISTINCT
+>     FROM date_trunc('milliseconds', NEW."at")) EXECUTE FUNCTION _slonbase.time_fixed()
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."readings" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{"at"}')
+
+# by week
+create: {"id": "pbc_1", "name": "readings", "timeSeries": {"field": "at", "interval": "week"}, "fields": [
+    {"id": "a", "name": "at", "type": "date", "required": true},
+    {"id": "b", "name": "label", "type": "text"} ] }
+> CREATE SEQUENCE slonbase."_ts_pbc_1_seq"
+> CREATE TABLE slonbase."readings" ("id" TEXT, "at" TIMESTAMPTZ, "label" TEXT NOT NULL DEFAULT '', _seq BIGINT NOT NULL DEFAULT nextval('slonbase."_ts_pbc_1_seq"'), PRIMARY KEY ("id", "at")) PARTITION BY RANGE ("at")
+> CREATE INDEX "_seq_pbc_1" ON slonbase."readings" (_seq)
+> ALTER SEQUENCE slonbase."_ts_pbc_1_seq" OWNED BY slonbase."readings"._seq
+> CREATE TABLE slonbase."_ts_pbc_1_default" PARTITION OF slonbase."readings" DEFAULT
+> CREATE TABLE slonbase."_ts_pbc_1_20241111" PARTITION OF slonbase."readings" FOR VALUES
+>     FROM ('2024-11-11 00:00:00+00') TO ('2024-11-18 00:00:00+00')
+> CREATE TABLE slonbase."_ts_pbc_1_20241118" PARTITION OF slonbase."readings" FOR VALUES
+>     FROM ('2024-11-18 00:00:00+00') TO ('2024-11-25 00:00:00+00')
+> CREATE TABLE slonbase."_ts_pbc_1_20241125" PARTITION OF slonbase."readings" FOR VALUES
+>     FROM ('2024-11-25 00:00:00+00') TO ('2024-12-02 00:00:00+00')
+> CREATE TABLE slonbase."_ts_pbc_1_20241202" PARTITION OF slonbase."readings" FOR VALUES
+>     FROM ('2024-12-02 00:00:00+00') TO ('2024-12-09 00:00:00+00')
+> CREATE TRIGGER _slonbase_time BEFORE UPDATE ON slonbase."readings" FOR EACH ROW
+>     WHEN (date_trunc('milliseconds', OLD."at") IS DISTINCT
+>     FROM date_trunc('milliseconds', NEW."at")) EXECUTE FUNCTION _slonbase.time_fixed()
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."readings" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{"at"}')
+
+# by day
+create: {"id": "pbc_1", "name": "readings", "timeSeries": {"field": "at", "interval": "day"}, "fields": [
+    {"id": "a", "name": "at", "type": "date", "required": true},
+    {"id": "b", "name": "label", "type": "text"} ] }
+> CREATE SEQUENCE slonbase."_ts_pbc_1_seq"
+> CREATE TABLE slonbase."readings" ("id" TEXT, "at" TIMESTAMPTZ, "label" TEXT NOT NULL DEFAULT '', _seq BIGINT NOT NULL DEFAULT nextval('slonbase."_ts_pbc_1_seq"'), PRIMARY KEY ("id", "at")) PARTITION BY RANGE ("at")
+> CREATE INDEX "_seq_pbc_1" ON slonbase."readings" (_seq)
+> ALTER SEQUENCE slonbase."_ts_pbc_1_seq" OWNED BY slonbase."readings"._seq
+> CREATE TABLE slonbase."_ts_pbc_1_default" PARTITION OF slonbase."readings" DEFAULT
+> CREATE TABLE slonbase."_ts_pbc_1_20241115" PARTITION OF slonbase."readings" FOR VALUES
+>     FROM ('2024-11-15 00:00:00+00') TO ('2024-11-16 00:00:00+00')
+> CREATE TABLE slonbase."_ts_pbc_1_20241116" PARTITION OF slonbase."readings" FOR VALUES
+>     FROM ('2024-11-16 00:00:00+00') TO ('2024-11-17 00:00:00+00')
+> CREATE TABLE slonbase."_ts_pbc_1_20241117" PARTITION OF slonbase."readings" FOR VALUES
+>     FROM ('2024-11-17 00:00:00+00') TO ('2024-11-18 00:00:00+00')
+> CREATE TABLE slonbase."_ts_pbc_1_20241118" PARTITION OF slonbase."readings" FOR VALUES
+>     FROM ('2024-11-18 00:00:00+00') TO ('2024-11-19 00:00:00+00')
+> CREATE TRIGGER _slonbase_time BEFORE UPDATE ON slonbase."readings" FOR EACH ROW
+>     WHEN (date_trunc('milliseconds', OLD."at") IS DISTINCT
+>     FROM date_trunc('milliseconds', NEW."at")) EXECUTE FUNCTION _slonbase.time_fixed()
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."readings" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{"at"}')
+
+# with indexes, a constraint, history and a generated column
+create: {"id": "pbc_1", "name": "readings", "timeSeries": {"field": "at", "interval": "month"}, "history": {}, "indexes": ["CREATE INDEX `i_at` ON `readings` (`at`)"], "constraints": [{"name": "c", "type": "check", "expression": "label != \"\""}], "fields": [
+    {"id": "a", "name": "at", "type": "date", "required": true},
+    {"id": "b", "name": "label", "type": "text"},
+    {"id": "g", "name": "g", "type": "text", "generated": "lower(label)"} ] }
+> CREATE SEQUENCE slonbase."_ts_pbc_1_seq"
+> CREATE TABLE slonbase."readings" ("id" TEXT, "at" TIMESTAMPTZ, "label" TEXT NOT NULL DEFAULT '', "g" TEXT GENERATED ALWAYS AS (COALESCE((lower("label"))::text, '')) STORED NOT NULL, _seq BIGINT NOT NULL DEFAULT nextval('slonbase."_ts_pbc_1_seq"'), PRIMARY KEY ("id", "at")) PARTITION BY RANGE ("at")
+> CREATE INDEX "_seq_pbc_1" ON slonbase."readings" (_seq)
+> ALTER SEQUENCE slonbase."_ts_pbc_1_seq" OWNED BY slonbase."readings"._seq
+> CREATE TABLE slonbase."_ts_pbc_1_default" PARTITION OF slonbase."readings" DEFAULT
+> CREATE TABLE slonbase."_ts_pbc_1_20241101" PARTITION OF slonbase."readings" FOR VALUES
+>     FROM ('2024-11-01 00:00:00+00') TO ('2024-12-01 00:00:00+00')
+> CREATE TABLE slonbase."_ts_pbc_1_20241201" PARTITION OF slonbase."readings" FOR VALUES
+>     FROM ('2024-12-01 00:00:00+00') TO ('2025-01-01 00:00:00+00')
+> CREATE TABLE slonbase."_ts_pbc_1_20250101" PARTITION OF slonbase."readings" FOR VALUES
+>     FROM ('2025-01-01 00:00:00+00') TO ('2025-02-01 00:00:00+00')
+> CREATE TABLE slonbase."_ts_pbc_1_20250201" PARTITION OF slonbase."readings" FOR VALUES
+>     FROM ('2025-02-01 00:00:00+00') TO ('2025-03-01 00:00:00+00')
+> CREATE TRIGGER _slonbase_time BEFORE UPDATE ON slonbase."readings" FOR EACH ROW
+>     WHEN (date_trunc('milliseconds', OLD."at") IS DISTINCT
+>     FROM date_trunc('milliseconds', NEW."at")) EXECUTE FUNCTION _slonbase.time_fixed()
+> CREATE INDEX "i_at" ON slonbase."readings" ("at")
+> ALTER TABLE slonbase."readings" ADD CONSTRAINT "c" CHECK (("label" IS DISTINCT FROM ''::text))
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."readings" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{"at"}')
+> CREATE OR REPLACE TRIGGER _slonbase_history AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."readings" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_history('pbc_1', '{}', '{"at"}', '{}')
+
+# a TimescaleDB hypertable
+create: {"id": "pbc_1", "name": "readings", "timeSeries": {"field": "at", "interval": "week", "engine": "timescaledb"}, "fields": [
+    {"id": "a", "name": "at", "type": "date", "required": true},
+    {"id": "b", "name": "label", "type": "text"} ] }
+> CREATE SEQUENCE slonbase."_ts_pbc_1_seq"
+> CREATE TABLE slonbase."readings" ("id" TEXT, "at" TIMESTAMPTZ, "label" TEXT NOT NULL DEFAULT '', _seq BIGINT NOT NULL DEFAULT nextval('slonbase."_ts_pbc_1_seq"'), PRIMARY KEY ("id", "at"))
+> CREATE INDEX "_seq_pbc_1" ON slonbase."readings" (_seq)
+> ALTER SEQUENCE slonbase."_ts_pbc_1_seq" OWNED BY slonbase."readings"._seq
+> SELECT create_hypertable('slonbase."readings"', by_range('at', INTERVAL '7 days'), create_default_indexes => false)
+> CREATE TRIGGER _slonbase_time BEFORE UPDATE ON slonbase."readings" FOR EACH ROW
+>     WHEN (date_trunc('milliseconds', OLD."at") IS DISTINCT
+>     FROM date_trunc('milliseconds', NEW."at")) EXECUTE FUNCTION _slonbase.time_fixed()
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."readings" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{"at"}')
+
+# a compressed hypertable
+create: {"id": "pbc_1", "name": "readings", "timeSeries": {"field": "at", "interval": "month", "engine": "timescaledb", "compressAfterDays": 7}, "fields": [
+    {"id": "a", "name": "at", "type": "date", "required": true},
+    {"id": "b", "name": "label", "type": "text"} ] }
+> CREATE SEQUENCE slonbase."_ts_pbc_1_seq"
+> CREATE TABLE slonbase."readings" ("id" TEXT, "at" TIMESTAMPTZ, "label" TEXT NOT NULL DEFAULT '', _seq BIGINT NOT NULL DEFAULT nextval('slonbase."_ts_pbc_1_seq"'), PRIMARY KEY ("id", "at"))
+> CREATE INDEX "_seq_pbc_1" ON slonbase."readings" (_seq)
+> ALTER SEQUENCE slonbase."_ts_pbc_1_seq" OWNED BY slonbase."readings"._seq
+> SELECT create_hypertable('slonbase."readings"', by_range('at', INTERVAL '1 month'), create_default_indexes => false)
+> CREATE TRIGGER _slonbase_time BEFORE UPDATE ON slonbase."readings" FOR EACH ROW
+>     WHEN (date_trunc('milliseconds', OLD."at") IS DISTINCT
+>     FROM date_trunc('milliseconds', NEW."at")) EXECUTE FUNCTION _slonbase.time_fixed()
+> ALTER TABLE slonbase."readings" SET (timescaledb.compress, timescaledb.compress_orderby = '"at" DESC', timescaledb.compress_segmentby = '')
+> CREATE OR REPLACE TRIGGER _slonbase_realtime AFTER INSERT OR UPDATE
+>     OR DELETE ON slonbase."readings" FOR EACH ROW EXECUTE FUNCTION _slonbase.record_change('pbc_1', '{}', '{"at"}')
+
+# drop
+drop: {"id": "pbc_1", "name": "readings", "timeSeries": {"field": "at", "interval": "month"}, "fields": [
+    {"id": "a", "name": "at", "type": "date", "required": true},
+    {"id": "b", "name": "label", "type": "text"} ] }
+> DROP TABLE slonbase."readings"
+
+# rename
+old: {"id": "pbc_1", "name": "readings", "timeSeries": {"field": "at", "interval": "month"}, "fields": [
+    {"id": "a", "name": "at", "type": "date", "required": true},
+    {"id": "b", "name": "label", "type": "text"} ] }
+new: {"id": "pbc_1", "name": "samples", "timeSeries": {"field": "at", "interval": "month"}, "fields": [
+    {"id": "a", "name": "at", "type": "date", "required": true},
+    {"id": "b", "name": "label", "type": "text"} ] }
+> ALTER TABLE slonbase."readings" RENAME TO "samples"
+
+# retention alone changes no table
+old: {"id": "pbc_1", "name": "readings", "timeSeries": {"field": "at", "interval": "month"}, "fields": [
+    {"id": "a", "name": "at", "type": "date", "required": true},
+    {"id": "b", "name": "label", "type": "text"} ] }
+new: {"id": "pbc_1", "name": "readings", "timeSeries": {"field": "at", "interval": "month", "retentionDays": 30}, "fields": [
+    {"id": "a", "name": "at", "type": "date", "required": true},
+    {"id": "b", "name": "label", "type": "text"} ] }
+> (no statements)
+
+# compression on, after the other changes
+old: {"id": "pbc_1", "name": "readings", "timeSeries": {"field": "at", "interval": "month", "engine": "timescaledb"}, "fields": [
+    {"id": "a", "name": "at", "type": "date", "required": true} ] }
+new: {"id": "pbc_1", "name": "readings", "timeSeries": {"field": "at", "interval": "month", "engine": "timescaledb", "compressAfterDays": 7}, "fields": [
+    {"id": "a", "name": "at", "type": "date", "required": true},
+    {"id": "b", "name": "label", "type": "text"} ] }
+> ALTER TABLE slonbase."readings" ADD COLUMN "label" TEXT NOT NULL DEFAULT ''
+> ALTER TABLE slonbase."readings" SET (timescaledb.compress, timescaledb.compress_orderby = '"at" DESC', timescaledb.compress_segmentby = '')
+
+# compression off, before the other changes
+old: {"id": "pbc_1", "name": "readings", "timeSeries": {"field": "at", "interval": "month", "engine": "timescaledb", "compressAfterDays": 7}, "fields": [
+    {"id": "a", "name": "at", "type": "date", "required": true},
+    {"id": "b", "name": "label", "type": "text"} ] }
+new: {"id": "pbc_1", "name": "readings", "timeSeries": {"field": "at", "interval": "month", "engine": "timescaledb"}, "fields": [
+    {"id": "a", "name": "at", "type": "date", "required": true} ] }
+> SELECT count(decompress_chunk(c, if_compressed => true))
+>     FROM show_chunks('slonbase."readings"') c
+> ALTER TABLE slonbase."readings" SET (timescaledb.compress = false)
+> ALTER TABLE slonbase."readings" DROP COLUMN "label"
+> UPDATE _slonbase.history SET before = _slonbase.history_fields(before, '{"label":null}'), after = _slonbase.history_fields(after, '{"label":null}')
+>     WHERE collection_id = 'pbc_1'
+
+# compressed, with a column added
+old: {"id": "pbc_1", "name": "readings", "timeSeries": {"field": "at", "interval": "month", "engine": "timescaledb", "compressAfterDays": 7}, "fields": [
+    {"id": "a", "name": "at", "type": "date", "required": true} ] }
+new: {"id": "pbc_1", "name": "readings", "timeSeries": {"field": "at", "interval": "month", "engine": "timescaledb", "compressAfterDays": 7}, "fields": [
+    {"id": "a", "name": "at", "type": "date", "required": true},
+    {"id": "b", "name": "label", "type": "text"} ] }
+> ALTER TABLE slonbase."readings" ADD COLUMN "label" TEXT NOT NULL DEFAULT ''

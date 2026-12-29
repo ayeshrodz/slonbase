@@ -1,0 +1,153 @@
+[
+  {
+    "id": "pbc_posts",
+    "name": "posts",
+    "listRule": "",
+    "fields": [
+      { "id": "title", "name": "title", "type": "text" },
+      { "id": "code", "name": "code", "type": "text", "caseInsensitive": true },
+      { "id": "body", "name": "body", "type": "editor" },
+      { "id": "contact", "name": "contact", "type": "email" },
+      { "id": "link", "name": "link", "type": "url" },
+      { "id": "views", "name": "views", "type": "number" },
+      { "id": "total", "name": "total", "type": "number", "storage": "bigint" },
+      { "id": "price", "name": "price", "type": "number", "storage": "decimal", "precision": 12, "scale": 2 },
+      { "id": "active", "name": "active", "type": "bool" },
+      { "id": "published", "name": "published", "type": "date" },
+      { "id": "created", "name": "created", "type": "autodate", "onCreate": true },
+      { "id": "updated", "name": "updated", "type": "autodate", "onCreate": true, "onUpdate": true },
+      { "id": "touched", "name": "touched", "type": "autodate", "onUpdate": true },
+      { "id": "kind", "name": "kind", "type": "select", "values": ["a", "b"], "maxSelect": 1 },
+      { "id": "tags", "name": "tags", "type": "select", "values": ["a", "b", "c"], "maxSelect": 3 },
+      { "id": "cover", "name": "cover", "type": "file", "maxSelect": 1 },
+      { "id": "files", "name": "files", "type": "file", "maxSelect": 5 },
+      { "id": "meta", "name": "meta", "type": "json" },
+      { "id": "place", "name": "place", "type": "geoPoint" },
+      { "id": "embedding", "name": "embedding", "type": "vector", "dimensions": 3, "metric": "cosine" },
+      { "id": "area", "name": "area", "type": "geography" },
+      { "id": "secret", "name": "secret", "type": "text", "hidden": true },
+      { "id": "pin", "name": "pin", "type": "password" },
+      { "id": "author", "name": "author", "type": "relation", "collectionId": "pbc_users", "maxSelect": 1 },
+      { "id": "editors", "name": "editors", "type": "relation", "collectionId": "pbc_users", "maxSelect": 9 },
+      { "id": "category", "name": "category", "type": "relation", "collectionId": "pbc_categories", "maxSelect": 1 },
+      { "id": "lost", "name": "lost", "type": "relation", "collectionId": "pbc_gone", "maxSelect": 1 }
+    ],
+    "indexes": [
+      "CREATE INDEX `posts_title` ON `posts` (`title`)",
+      "CREATE INDEX `posts_search` ON `posts` USING gin (fts('english', `title`, `body`))",
+      "CREATE INDEX `posts_hidden` ON `posts` USING gin (fts('simple', `secret`))"
+    ]
+  },
+  {
+    "id": "pbc_users",
+    "name": "users",
+    "type": "auth",
+    "listRule": "@request.auth.id != ''",
+    "manageRule": "@request.auth.verified = true && team.owner = @request.auth.id",
+    "fields": [
+      { "id": "name", "name": "name", "type": "text" },
+      { "id": "nickname", "name": "nickname", "type": "text", "caseInsensitive": true },
+      { "id": "age", "name": "age", "type": "number" },
+      { "id": "wallet", "name": "wallet", "type": "number", "storage": "bigint" },
+      { "id": "joined", "name": "joined", "type": "date" },
+      { "id": "created", "name": "created", "type": "autodate", "onCreate": true },
+      { "id": "tags", "name": "tags", "type": "select", "values": ["a", "b"], "maxSelect": 2 },
+      { "id": "note", "name": "note", "type": "text", "hidden": true },
+      { "id": "pin", "name": "pin", "type": "password" },
+      { "id": "home", "name": "home", "type": "geoPoint" },
+      { "id": "prefs", "name": "prefs", "type": "json" },
+      { "id": "team", "name": "team", "type": "relation", "collectionId": "pbc_teams", "maxSelect": 1 },
+      { "id": "groups", "name": "groups", "type": "relation", "collectionId": "pbc_teams", "maxSelect": 9 }
+    ]
+  },
+  {
+    "id": "pbc_teams",
+    "name": "teams",
+    "listRule": "",
+    "fields": [
+      { "id": "name", "name": "name", "type": "text" },
+      { "id": "code", "name": "code", "type": "text", "caseInsensitive": true },
+      { "id": "size", "name": "size", "type": "number" },
+      { "id": "budget", "name": "budget", "type": "number", "storage": "decimal", "precision": 10, "scale": 2 },
+      { "id": "open", "name": "open", "type": "bool" },
+      { "id": "opened", "name": "opened", "type": "date" },
+      { "id": "created", "name": "created", "type": "autodate", "onCreate": true },
+      { "id": "tags", "name": "tags", "type": "select", "values": ["a", "b"], "maxSelect": 2 },
+      { "id": "meta", "name": "meta", "type": "json" },
+      { "id": "location", "name": "location", "type": "geoPoint" },
+      { "id": "embedding", "name": "embedding", "type": "vector", "dimensions": 3, "metric": "l2" },
+      { "id": "area", "name": "area", "type": "geography" },
+      { "id": "secret", "name": "secret", "type": "text", "hidden": true },
+      { "id": "gone", "name": "gone", "type": "relation", "collectionId": "pbc_gone", "maxSelect": 1 },
+      { "id": "owner", "name": "owner", "type": "relation", "collectionId": "pbc_users", "maxSelect": 1 },
+      { "id": "members", "name": "members", "type": "relation", "collectionId": "pbc_users", "maxSelect": 9 }
+    ]
+  },
+  {
+    "id": "pbc_categories",
+    "name": "categories",
+    "fields": [
+      { "id": "title", "name": "title", "type": "text" },
+      { "id": "parent", "name": "parent", "type": "relation", "collectionId": "pbc_categories", "maxSelect": 1 }
+    ]
+  },
+  {
+    "id": "pbc_comments",
+    "name": "comments",
+    "listRule": "post.active = true",
+    "fields": [
+      { "id": "text", "name": "text", "type": "text" },
+      { "id": "score", "name": "score", "type": "number" },
+      { "id": "seen", "name": "seen", "type": "date" },
+      { "id": "post", "name": "post", "type": "relation", "collectionId": "pbc_posts", "maxSelect": 1 },
+      { "id": "author", "name": "author", "type": "relation", "collectionId": "pbc_users", "maxSelect": 1 }
+    ]
+  },
+  {
+    "id": "pbc_admins",
+    "name": "admins",
+    "type": "auth",
+    "listRule": "",
+    "manageRule": "",
+    "fields": []
+  },
+  {
+    "id": "pbc_broken",
+    "name": "broken",
+    "type": "auth",
+    "listRule": "id =",
+    "manageRule": "id =",
+    "fields": []
+  },
+  {
+    "id": "pbc_stale",
+    "name": "stale",
+    "listRule": "removed = 1",
+    "fields": [{ "id": "title", "name": "title", "type": "text" }]
+  },
+  {
+    "id": "pbc_events",
+    "name": "events",
+    "listRule": "",
+    "timeSeries": { "field": "at", "interval": "day" },
+    "fields": [
+      { "id": "at", "name": "at", "type": "date", "required": true },
+      { "id": "ended", "name": "ended", "type": "date" }
+    ]
+  },
+  {
+    "id": "pbc_stats",
+    "name": "stats",
+    "type": "view",
+    "listRule": "",
+    "viewQuery": "SELECT id, title, views, published, created, place, author FROM posts",
+    "fields": [
+      { "id": "title", "name": "title", "type": "text" },
+      { "id": "views", "name": "views", "type": "number" },
+      { "id": "published", "name": "published", "type": "date" },
+      { "id": "created", "name": "created", "type": "autodate", "onCreate": true },
+      { "id": "place", "name": "place", "type": "geoPoint" },
+      { "id": "author", "name": "author", "type": "relation", "collectionId": "pbc_users", "maxSelect": 1 }
+    ]
+  }
+]

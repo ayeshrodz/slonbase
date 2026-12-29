@@ -1,0 +1,320 @@
+# JSON columns and paths into them.
+# The lines starting with > are written by the test: see src/filter/fixed_sql.rs.
+
+# every operator with a value
+
+filter: meta = "x"
+> ((t."meta" #>> '{}') = $1::text)
+> $1 = "x"
+
+filter: meta != "x"
+> ((t."meta" #>> '{}') IS DISTINCT FROM $1::text)
+> $1 = "x"
+
+filter: meta < "x"
+> ((t."meta" #>> '{}') COLLATE "C" < $1::text)
+> $1 = "x"
+
+filter: meta <= "x"
+> ((t."meta" #>> '{}') COLLATE "C" <= $1::text)
+> $1 = "x"
+
+filter: meta > "x"
+> ((t."meta" #>> '{}') COLLATE "C" > $1::text)
+> $1 = "x"
+
+filter: meta >= "x"
+> ((t."meta" #>> '{}') COLLATE "C" >= $1::text)
+> $1 = "x"
+
+filter: meta ~ "x"
+> ((t."meta" #>> '{}') ILIKE $1::text ESCAPE '\')
+> $1 = "%x%"
+
+filter: meta !~ "x"
+> ((t."meta" #>> '{}') NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%x%"
+
+# the value on the left
+
+filter: "x" = meta
+> ($1::text = (t."meta" #>> '{}'))
+> $1 = "x"
+
+filter: "x" != meta
+> ($1::text IS DISTINCT FROM (t."meta" #>> '{}'))
+> $1 = "x"
+
+filter: "x" < meta
+> ($1::text COLLATE "C" < (t."meta" #>> '{}'))
+> $1 = "x"
+
+filter: "x" <= meta
+> ($1::text COLLATE "C" <= (t."meta" #>> '{}'))
+> $1 = "x"
+
+filter: "x" > meta
+> ($1::text COLLATE "C" > (t."meta" #>> '{}'))
+> $1 = "x"
+
+filter: "x" >= meta
+> ($1::text COLLATE "C" >= (t."meta" #>> '{}'))
+> $1 = "x"
+
+filter: "x" ~ meta
+> ($1::text ILIKE ('%' || (t."meta" #>> '{}') || '%') ESCAPE '\')
+> $1 = "x"
+
+filter: "x" !~ meta
+> ($1::text NOT ILIKE ('%' || (t."meta" #>> '{}') || '%') ESCAPE '\')
+> $1 = "x"
+
+# with an empty value and with null
+
+filter: meta = ""
+> ((t."meta" #>> '{}') = $1::text)
+> $1 = ""
+
+filter: meta != ""
+> ((t."meta" #>> '{}') IS DISTINCT FROM $1::text)
+> $1 = ""
+
+filter: meta < ""
+> ((t."meta" #>> '{}') COLLATE "C" < $1::text)
+> $1 = ""
+
+filter: meta <= ""
+> ((t."meta" #>> '{}') COLLATE "C" <= $1::text)
+> $1 = ""
+
+filter: meta > ""
+> ((t."meta" #>> '{}') COLLATE "C" > $1::text)
+> $1 = ""
+
+filter: meta >= ""
+> ((t."meta" #>> '{}') COLLATE "C" >= $1::text)
+> $1 = ""
+
+filter: meta ~ ""
+> ((t."meta" #>> '{}') ILIKE $1::text ESCAPE '\')
+> $1 = "%%"
+
+filter: meta !~ ""
+> ((t."meta" #>> '{}') NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%%"
+
+filter: meta = null
+> ((t."meta" #>> '{}') IS NULL OR (t."meta" #>> '{}') = '')
+
+filter: meta != null
+> NOT ((t."meta" #>> '{}') IS NULL OR (t."meta" #>> '{}') = '')
+
+filter: meta < null
+> FALSE
+
+filter: meta <= null
+> FALSE
+
+filter: meta > null
+> FALSE
+
+filter: meta >= null
+> FALSE
+
+filter: meta ~ null
+> FALSE
+
+filter: meta !~ null
+> FALSE
+
+# any: the same as without, for a single value
+
+filter: meta ?= "x"
+> ((t."meta" #>> '{}') = $1::text)
+> $1 = "x"
+
+filter: meta ?!= "x"
+> ((t."meta" #>> '{}') IS DISTINCT FROM $1::text)
+> $1 = "x"
+
+# a path
+
+filter: meta.color = "red"
+> ((t."meta" #>> '{"color"}'::text[]) = $1::text)
+> $1 = "red"
+
+filter: meta.color != "red"
+> ((t."meta" #>> '{"color"}'::text[]) IS DISTINCT FROM $1::text)
+> $1 = "red"
+
+filter: meta.color < "red"
+> ((t."meta" #>> '{"color"}'::text[]) COLLATE "C" < $1::text)
+> $1 = "red"
+
+filter: meta.color <= "red"
+> ((t."meta" #>> '{"color"}'::text[]) COLLATE "C" <= $1::text)
+> $1 = "red"
+
+filter: meta.color > "red"
+> ((t."meta" #>> '{"color"}'::text[]) COLLATE "C" > $1::text)
+> $1 = "red"
+
+filter: meta.color >= "red"
+> ((t."meta" #>> '{"color"}'::text[]) COLLATE "C" >= $1::text)
+> $1 = "red"
+
+filter: meta.color ~ "red"
+> ((t."meta" #>> '{"color"}'::text[]) ILIKE $1::text ESCAPE '\')
+> $1 = "%red%"
+
+filter: meta.color !~ "red"
+> ((t."meta" #>> '{"color"}'::text[]) NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%red%"
+
+filter: meta.size = 2
+> (_slonbase.to_num((t."meta" #>> '{"size"}'::text[])) = ($1::text)::double precision)
+> $1 = "2"
+
+filter: meta.size != 2
+> (_slonbase.to_num((t."meta" #>> '{"size"}'::text[])) IS DISTINCT
+>     FROM ($1::text)::double precision)
+> $1 = "2"
+
+filter: meta.size < 2
+> (_slonbase.to_num((t."meta" #>> '{"size"}'::text[])) < ($1::text)::double precision)
+> $1 = "2"
+
+filter: meta.size <= 2
+> (_slonbase.to_num((t."meta" #>> '{"size"}'::text[])) <= ($1::text)::double precision)
+> $1 = "2"
+
+filter: meta.size > 2
+> (_slonbase.to_num((t."meta" #>> '{"size"}'::text[])) > ($1::text)::double precision)
+> $1 = "2"
+
+filter: meta.size >= 2
+> (_slonbase.to_num((t."meta" #>> '{"size"}'::text[])) >= ($1::text)::double precision)
+> $1 = "2"
+
+filter: meta.size ~ 2
+> ((t."meta" #>> '{"size"}'::text[]) ILIKE $1::text ESCAPE '\')
+> $1 = "%2%"
+
+filter: meta.size !~ 2
+> ((t."meta" #>> '{"size"}'::text[]) NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%2%"
+
+filter: meta.color = ""
+> ((t."meta" #>> '{"color"}'::text[]) = $1::text)
+> $1 = ""
+
+filter: meta.color != ""
+> ((t."meta" #>> '{"color"}'::text[]) IS DISTINCT FROM $1::text)
+> $1 = ""
+
+filter: meta.color = null
+> ((t."meta" #>> '{"color"}'::text[]) IS NULL OR (t."meta" #>> '{"color"}'::text[]) = '')
+
+filter: meta.color != null
+> NOT ((t."meta" #>> '{"color"}'::text[]) IS NULL OR (t."meta" #>> '{"color"}'::text[]) = '')
+
+filter: meta.color < ""
+> ((t."meta" #>> '{"color"}'::text[]) COLLATE "C" < $1::text)
+> $1 = ""
+
+filter: meta.a.b = true
+> ((t."meta" #>> '{"a","b"}'::text[]) = $1::text)
+> $1 = "true"
+
+filter: meta.null = 1
+> (_slonbase.to_num((t."meta" #>> '{"null"}'::text[])) = ($1::text)::double precision)
+> $1 = "1"
+
+filter: meta.color = title
+> ((t."meta" #>> '{"color"}'::text[]) = t."title")
+
+filter: meta.size = views
+> (_slonbase.to_num((t."meta" #>> '{"size"}'::text[])) = t."views")
+
+filter: views < meta.size
+> (t."views" < _slonbase.to_num((t."meta" #>> '{"size"}'::text[])))
+
+filter: meta.size = meta.color
+> ((t."meta" #>> '{"size"}'::text[]) = (t."meta" #>> '{"color"}'::text[]))
+
+filter: meta = 1
+> (_slonbase.to_num((t."meta" #>> '{}')) = ($1::text)::double precision)
+> $1 = "1"
+
+filter: meta > 1
+> (_slonbase.to_num((t."meta" #>> '{}')) > ($1::text)::double precision)
+> $1 = "1"
+
+filter: meta.on = active
+> ((t."meta" #>> '{"on"}'::text[]) = (t."active")::text)
+
+filter: meta.at < published
+> ((((t."meta" #>> '{"at"}'::text[]) IS NULL OR (t."meta" #>> '{"at"}'::text[]) = '')
+>     AND NOT (t."published" IS NULL))
+>     OR ((t."meta" #>> '{"at"}'::text[]) COLLATE "C" < to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"')))
+
+filter: meta.bad-key = 1
+> parse error: unexpected character '-'
+
+# any, with the other operators
+
+filter: meta ?> "x"
+> ((t."meta" #>> '{}') COLLATE "C" > $1::text)
+> $1 = "x"
+
+filter: meta ?>= "x"
+> ((t."meta" #>> '{}') COLLATE "C" >= $1::text)
+> $1 = "x"
+
+filter: meta ?< "x"
+> ((t."meta" #>> '{}') COLLATE "C" < $1::text)
+> $1 = "x"
+
+filter: meta ?<= "x"
+> ((t."meta" #>> '{}') COLLATE "C" <= $1::text)
+> $1 = "x"
+
+filter: meta ?~ "x"
+> ((t."meta" #>> '{}') ILIKE $1::text ESCAPE '\')
+> $1 = "%x%"
+
+filter: meta ?!~ "x"
+> ((t."meta" #>> '{}') NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%x%"
+
+filter: meta.color ?= "red"
+> ((t."meta" #>> '{"color"}'::text[]) = $1::text)
+> $1 = "red"
+
+filter: meta.color ?!= "red"
+> ((t."meta" #>> '{"color"}'::text[]) IS DISTINCT FROM $1::text)
+> $1 = "red"
+
+filter: meta.color ?> "red"
+> ((t."meta" #>> '{"color"}'::text[]) COLLATE "C" > $1::text)
+> $1 = "red"
+
+filter: meta.color ?>= "red"
+> ((t."meta" #>> '{"color"}'::text[]) COLLATE "C" >= $1::text)
+> $1 = "red"
+
+filter: meta.color ?< "red"
+> ((t."meta" #>> '{"color"}'::text[]) COLLATE "C" < $1::text)
+> $1 = "red"
+
+filter: meta.color ?<= "red"
+> ((t."meta" #>> '{"color"}'::text[]) COLLATE "C" <= $1::text)
+> $1 = "red"
+
+filter: meta.color ?~ "red"
+> ((t."meta" #>> '{"color"}'::text[]) ILIKE $1::text ESCAPE '\')
+> $1 = "%red%"
+
+filter: meta.color ?!~ "red"
+> ((t."meta" #>> '{"color"}'::text[]) NOT ILIKE $1::text ESCAPE '\')
+> $1 = "%red%"

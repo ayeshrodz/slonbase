@@ -1,0 +1,77 @@
+# A view: its columns may be NULL, and compare texts with the collations of what they select.
+# The lines starting with > are written by the test: see src/filter/fixed_sql.rs.
+
+on: stats
+
+filter: title = "a"
+> (t."title" = $1::text)
+> $1 = "a"
+
+filter: title ~ "a"
+> ((t."title") COLLATE "default" ILIKE $1::text ESCAPE '\')
+> $1 = "%a%"
+
+filter: title < "a"
+> (t."title" COLLATE "C" < $1::text)
+> $1 = "a"
+
+filter: title = ""
+> (t."title" = $1::text)
+> $1 = ""
+
+filter: title != null
+> NOT (t."title" = '')
+
+filter: views > 1
+> (t."views" > ($1::text)::double precision)
+> $1 = "1"
+
+filter: views = null
+> FALSE
+
+filter: published < @now
+> (((t."published" IS NULL)) OR (t."published" < ($1::text)::timestamptz))
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: published = ""
+> (t."published" IS NULL)
+
+filter: created < @now
+> (((t."created" IS NULL)) OR (t."created" < ($1::text)::timestamptz))
+> $1 = "2024-03-15T10:30:45.123+00:00"
+> (depends on the time)
+
+filter: published ~ "2024"
+> ((COALESCE(to_char(t."published" AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS"Z"'), '')) COLLATE "default" ILIKE $1::text ESCAPE '\')
+> $1 = "%2024%"
+
+filter: place.lon > 1
+> (((t."place" ->> 'lon')::double precision) > ($1::text)::double precision)
+> $1 = "1"
+
+filter: author.name = "Ann"
+> ((SELECT __r1."name" AS v FROM slonbase."users" __r1
+>      WHERE __r1."id" = t."author" LIMIT 1) = $1::text)
+> $1 = "Ann"
+
+filter: geoDistance(place.lon, place.lat, 1, 2) < 5
+> (((CASE
+>     WHEN num_nulls(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($2::text)::double precision - ((t."place" ->> 'lat')::double precision)) / 2), 2) + cos(radians(((t."place" ->> 'lat')::double precision))) * cos(radians(($2::text)::double precision)) * power(sin(radians(($1::text)::double precision - ((t."place" ->> 'lon')::double precision)) / 2), 2)))) END) < ($3::text)::double precision)
+>     AND point(_slonbase.to_num(t."place" ->> 'lon'), _slonbase.to_num(t."place" ->> 'lat')) <@ box(point(($4::text)::double precision, ($5::text)::double precision), point(($6::text)::double precision, ($7::text)::double precision)))
+> $1 = "1"
+> $2 = "2"
+> $3 = "5"
+> $4 = "0.9550064085563533"
+> $5 = "1.9550338174422037"
+> $6 = "1.0449935914436466"
+> $7 = "2.0449661825577965"
+
+filter: @collection.stats.title = title
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."stats" __c1 ON TRUE
+>     WHERE (__c1."title" = t."title"))
+
+on: posts
+filter: @collection.stats.title != title
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."stats" __c1 ON TRUE
+>     WHERE (COALESCE(__c1."title", '') IS DISTINCT FROM COALESCE(t."title", '')))

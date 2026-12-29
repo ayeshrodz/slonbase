@@ -96,8 +96,9 @@ fn table_literal(c: &Collection) -> String {
     format!("'{}'", table_ref(&c.name).replace('\'', "''"))
 }
 
-/// The statements after the partitioned table is made.
-pub fn partitions(c: &Collection, options: &TimeSeriesOptions) -> Vec<String> {
+/// The statements after the partitioned table is made, with the partitions of the periods from
+/// `now`.
+pub fn partitions(c: &Collection, options: &TimeSeriesOptions, now: DateTime<Utc>) -> Vec<String> {
     let table = table_ref(&c.name);
     let time = quote_ident(&options.field);
     let mut statements = vec![format!(
@@ -111,7 +112,7 @@ pub fn partitions(c: &Collection, options: &TimeSeriesOptions) -> Vec<String> {
                 default_partition(c)
             ));
             statements.extend(
-                upcoming(options.interval, Utc::now())
+                upcoming(options.interval, now)
                     .into_iter()
                     .map(|start| partition_of(c, options.interval, start)),
             );
