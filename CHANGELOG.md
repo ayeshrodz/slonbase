@@ -8,6 +8,12 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Added
+
+- **One-command install on macOS.** `curl -fsSL https://slonbase.com/install.sh | sudo sh` now
+  works on a Mac with Apple silicon and Homebrew: it sets up PostgreSQL, installs slonbase and
+  starts it with a launchd agent. Run it again to upgrade. macOS support stays experimental.
+
 ## [2.8.7] - 2026-12-29
 
 **Fixes for a `strftime()` regression from 2.8.6, for failing project migrations, and for

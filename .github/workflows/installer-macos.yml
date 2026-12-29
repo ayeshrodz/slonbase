@@ -1,0 +1,24 @@
+# site/install.sh on a Mac (scripts/installer-test/macos.sh), with the published releases. A
+# workflow of its own, not part of CI: hosted Macs can be scarce, and only a change to the
+# installer needs one.
+name: Installer (macOS)
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/installer-macos.yml
+      - site/install.sh
+      - scripts/installer-test/macos.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    name: installer (macOS, Apple silicon)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sh scripts/installer-test/macos.sh

@@ -159,7 +159,7 @@ export function commands(rel, { candidate = false } = {}) {
       : has(rpm) ? viaInstaller(rpm, " (Fedora/RHEL)")
       : missing("Linux packages"))
     : lines(
-      cm("# Debian, Ubuntu, Fedora, RHEL: installs PostgreSQL if needed, creates its role and database,"),
+      cm("# Debian, Ubuntu, Fedora, RHEL, or macOS on Apple silicon (with Homebrew): sets up PostgreSQL,"),
       cm("# installs slonbase and creates your first superuser"),
       escape(`curl -fsSL ${SITE}/install.sh | sudo sh`),
     );
@@ -172,23 +172,6 @@ export function commands(rel, { candidate = false } = {}) {
     escape(`tar xzf ${tgz}`),
     `./slonbase serve    ${cm("# prints the setup link")}`,
   );
-
-  const mac = `slonbase-${v}-macos-arm64.tar.gz`;
-  out.mac = has(mac) && sums
-    ? lines(
-      cm("# macOS on Apple silicon (experimental, not signed): check the download, see the guide"),
-      escape(`curl -fsSLO ${base}/${mac}`),
-      escape(`curl -fsSLO ${base}/SHA256SUMS`),
-      escape("grep macos-arm64.tar.gz SHA256SUMS | shasum -a 256 -c"),
-      escape(`tar xzf ${mac}`),
-      "./slonbase serve",
-    )
-    : lines(
-      cm(`# ${tag} has no macOS archive: use Docker, or build from source (Rust 1.89+)`),
-      escape(`${clone} && cd slonbase`),
-      escape("cargo build --release --locked && ./target/release/slonbase serve"),
-      cm(`# ${SITE}/docs/installation/#macos`),
-    );
 
   const win = `slonbase-${v}-windows-amd64.zip`;
   out.win = has(win) && sums
@@ -286,7 +269,7 @@ export function regions({ stable, preview }) {
 
   const sc = commands(stable);
   const pc = preview ? commands(preview, { candidate: true }) : null;
-  for (const tab of ["linux", "bin", "mac", "win", "docker", "apt", "dnf"]) {
+  for (const tab of ["linux", "bin", "win", "docker", "apt", "dnf"]) {
     r[`cmd-${tab}`] = pc
       ? `<span data-channel="stable">${sc[tab]}</span><span data-channel="preview" hidden>${pc[tab]}</span>`
       : sc[tab];

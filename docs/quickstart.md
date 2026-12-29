@@ -2,9 +2,10 @@
 
 This takes a bare Linux server to a running backend with an API, sign-in, realtime and files, on
 your own PostgreSQL. You need a Debian, Ubuntu, Fedora, RHEL, Rocky or Alma server (amd64 or
-arm64) and `sudo`. For Docker, see [installation](installation.md#docker-compose); for a Mac or a
-Windows machine, the experimental [macOS](installation.md#macos) and
-[Windows](installation.md#windows) archives.
+arm64) and `sudo`. The same command works on a Mac with Apple silicon and Homebrew
+([experimental](installation.md#macos)). For Docker, see
+[installation](installation.md#docker-compose); for a Windows machine, the experimental
+[Windows](installation.md#windows) archive.
 
 ![Your app calls slonbase over HTTP; slonbase checks the API rules and keeps the data in PostgreSQL and the files on disk or S3](assets/diagrams/how-it-works-light.svg)
 

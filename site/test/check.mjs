@@ -92,7 +92,7 @@ const failures = [];
 
 // the install box opens on the visitor's system, and Preview switches every command to the candidate
 {
-  for (const [ua, tab] of [["Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)", "t-mac"], ["Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "t-win"], ["Mozilla/5.0 (X11; Linux x86_64)", "t-linux"]]) {
+  for (const [ua, tab] of [["Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)", "t-linux"], ["Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "t-win"], ["Mozilla/5.0 (X11; Linux x86_64)", "t-linux"]]) {
     const context = await browser.newContext({ userAgent: ua });
     await context.route(/api\.github\.com/, (route) => route.abort());
     const page = await context.newPage();

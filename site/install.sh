@@ -1,5 +1,6 @@
 #!/bin/sh
-# slonbase installer for Debian, Ubuntu, Fedora, RHEL, Rocky and Alma (amd64, arm64).
+# slonbase installer for Debian, Ubuntu, Fedora, RHEL, Rocky and Alma (amd64, arm64), and for
+# macOS on Apple silicon.
 #
 #   curl -fsSL https://slonbase.com/install.sh | sudo sh
 #
@@ -11,6 +12,10 @@
 # superuser, or a rerun finds slonbase configured; a rerun reuses them. Read it before running it: it is short, and the manual steps it automates are in
 # https://slonbase.com/docs/installation/
 #
+# On macOS it needs Homebrew, which provides PostgreSQL. It installs the release's binary to
+# /usr/local/bin, keeps the configuration and the data in ~/slonbase of the user who ran sudo,
+# and starts slonbase with a launchd agent of that user. Run it again to upgrade.
+#
 # Settings (environment variables, all optional):
 #   SLONBASE_EMAIL          the first superuser's email (asked for when there is a terminal)
 #   SLONBASE_PASSWORD       its password (default: a generated one, shown at the end)
@@ -19,7 +24,9 @@
 #   SLONBASE_DB_USER        the local role to create (default: slonbase)
 #   SLONBASE_DB_NAME        the local database to create (default: slonbase)
 #   SLONBASE_BASE_URL       where the repositories are (default: https://slonbase.com)
-#   SLONBASE_PACKAGE        install this local .deb or .rpm instead of the repository
+#   SLONBASE_PACKAGE        install this local .deb, .rpm or (macOS) .tar.gz instead
+#   SLONBASE_VERSION        macOS: the version to install (default: the newest with a macOS build)
+#   SLONBASE_DOWNLOAD_URL   macOS: where the release files are (default: GitHub's)
 set -eu
 
 BASE_URL=${SLONBASE_BASE_URL:-https://slonbase.com}
@@ -41,8 +48,219 @@ for _name in "$DB_USER" "$DB_NAME"; do
     esac
 done
 
+# ------------------------------------------------------------------ macOS
+# Homebrew and slonbase belong to the user who ran sudo: only /usr/local is written as root.
+
+as_user() { # as_user <command...>
+    ( cd "$MAC_HOME" && sudo -u "$MAC_USER" -H \
+        --preserve-env=RUST_LOG,SLONBASE_SUPERUSER_PASSWORD,SLONBASE_SETUP_DATABASE_URL -- "$@" )
+}
+
+mac_psql() { as_user "$PG_PREFIX/bin/psql" -X -qtA -v ON_ERROR_STOP=1 -d postgres "$@"; }
+
+# the newest release that has a macOS archive: a release goes out without one when no Mac was
+# free to build it. By version, not by date, so a late fix to an older line doesn't win
+mac_newest_version() {
+    curl -fsSL "https://api.github.com/repos/ayeshrodz/slonbase/releases?per_page=30" \
+        | grep -oE '"name": *"slonbase-[0-9]+\.[0-9]+\.[0-9]+-macos-arm64\.tar\.gz"' \
+        | sed -E 's/.*slonbase-([0-9.]+)-macos.*/\1/' \
+        | sort -t. -k1,1n -k2,2n -k3,3n \
+        | tail -n 1
+}
+
+older_than() { # older_than <version> <version>
+    [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = "$1" ]
+}
+
+macos_install() {
+    [ "$(uname -m)" = arm64 ] \
+        || die "slonbase is built for Apple silicon only. On an Intel Mac use Docker: $BASE_URL/docs/installation/"
+    MAC_USER=${SUDO_USER:-}
+    { [ -n "$MAC_USER" ] && [ "$MAC_USER" != root ]; } \
+        || die "run this with sudo from your own account: curl -fsSL $BASE_URL/install.sh | sudo sh"
+    MAC_HOME=$(dscl . -read "/Users/$MAC_USER" NFSHomeDirectory | sed 's/^NFSHomeDirectory: *//')
+    [ -d "$MAC_HOME" ] || die "can't find the home folder of $MAC_USER."
+    MAC_UID=$(id -u "$MAC_USER")
+    BREW=/opt/homebrew/bin/brew
+    [ -x "$BREW" ] || die "install Homebrew first (https://brew.sh/), then run this again. It provides PostgreSQL."
+
+    DATA=$MAC_HOME/slonbase
+    CONFIG=$DATA/slonbase.toml
+    BIN=/usr/local/bin/slonbase
+    PLIST=$MAC_HOME/Library/LaunchAgents/slonbase.plist
+    CONFIGURED=no
+    [ -s "$CONFIG" ] && grep -q '^url' "$CONFIG" 2>/dev/null && CONFIGURED=yes
+    # an agent someone wrote for another copy of slonbase is theirs
+    if [ -e "$PLIST" ] && ! grep -q "<string>$BIN</string>" "$PLIST"; then
+        die "$PLIST starts another copy of slonbase. Move it away (after: launchctl bootout gui/$MAC_UID/slonbase) and run this again."
+    fi
+
+    TMP=$(mktemp -d)
+    trap 'rm -rf "$TMP"' EXIT
+
+    # ---- download and check, before anything changes
+    say "Downloading slonbase"
+    if [ -n "${SLONBASE_PACKAGE:-}" ]; then
+        archive=$SLONBASE_PACKAGE
+    else
+        version=${SLONBASE_VERSION:-$(mac_newest_version)}
+        [ -n "$version" ] || die "could not find a release with a macOS build. Set SLONBASE_VERSION, or see $BASE_URL/docs/installation/"
+        name=slonbase-$version-macos-arm64.tar.gz
+        from=${SLONBASE_DOWNLOAD_URL:-https://github.com/ayeshrodz/slonbase/releases/download}/v$version
+        curl -fsSL "$from/$name" -o "$TMP/$name" || die "could not download $from/$name"
+        curl -fsSL "$from/SHA256SUMS" -o "$TMP/SHA256SUMS" || die "could not download $from/SHA256SUMS"
+        ( cd "$TMP" && grep -F "  $name" SHA256SUMS | shasum -a 256 -c - >/dev/null 2>&1 ) \
+            || die "$name does not match SHA256SUMS. Nothing was installed."
+        archive=$TMP/$name
+    fi
+    mkdir "$TMP/unpacked"
+    tar -xzf "$archive" -C "$TMP/unpacked"
+    new=$("$TMP/unpacked/slonbase" --version | awk '{print $2}')
+    [ -n "$new" ] || die "the downloaded slonbase does not run on this Mac."
+
+    say "Installing slonbase $new"
+    old=
+    [ -x "$BIN" ] && old=$("$BIN" --version | awk '{print $2}')
+    # a database that a newer version has migrated can't go back
+    if [ -n "$old" ] && older_than "$new" "$old"; then
+        note "slonbase $old is installed, which is newer: keeping it."
+    else
+        mkdir -p /usr/local/bin /usr/local/share/doc/slonbase
+        install -o root -g wheel -m 755 "$TMP/unpacked/slonbase" "$BIN"
+        for f in LICENSE NOTICE THIRD-PARTY-LICENSES.md; do
+            install -o root -g wheel -m 644 "$TMP/unpacked/$f" /usr/local/share/doc/slonbase/
+        done
+    fi
+
+    # ---- PostgreSQL
+    DATABASE_URL=${SLONBASE_DATABASE_URL:-}
+    if [ "$CONFIGURED" = yes ]; then
+        say "slonbase is already set up here ($CONFIG): only installing the newest version"
+    elif [ -n "$DATABASE_URL" ]; then
+        say "Using the PostgreSQL database from SLONBASE_DATABASE_URL"
+    else
+        formula=$(as_user "$BREW" list --formula -1 \
+            | grep -E '^postgresql@(1[5-9]|[2-9][0-9])$' | sort -t@ -k2,2n | tail -n 1 || true)
+        if [ -z "$formula" ]; then
+            formula=postgresql@16
+            say "Installing PostgreSQL ($formula, with Homebrew)"
+            as_user "$BREW" install "$formula"
+        else
+            say "PostgreSQL is already installed ($formula)"
+        fi
+        PG_PREFIX=$(as_user "$BREW" --prefix "$formula")
+        as_user "$BREW" services start "$formula" >/dev/null
+        tries=0
+        until mac_psql -c 'SELECT 1' >/dev/null 2>&1; do
+            tries=$((tries + 1))
+            [ "$tries" -lt 30 ] || die "PostgreSQL does not answer. Check: brew services info $formula"
+            sleep 1
+        done
+        version_num=$(mac_psql -c 'SHOW server_version_num')
+        [ "$version_num" -ge 150000 ] 2>/dev/null \
+            || die "the PostgreSQL that answers is older than 15, which slonbase needs. Use SLONBASE_DATABASE_URL."
+
+        say "Creating the database role and database"
+        role=$(mac_psql -c "SELECT 1 FROM pg_roles WHERE rolname = '$DB_USER'")
+        owner=$(mac_psql -c "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = '$DB_NAME'")
+        # Homebrew's PostgreSQL trusts local logins, so the role needs no password
+        if [ "$role" != 1 ] && [ -z "$owner" ]; then
+            mac_psql -c "CREATE ROLE \"$DB_USER\" LOGIN"
+            mac_psql -c "CREATE DATABASE \"$DB_NAME\" OWNER \"$DB_USER\""
+        elif [ "$owner" = "$DB_USER" ]; then
+            note "Continuing an earlier install."
+        else
+            die "the PostgreSQL role \"$DB_USER\" or database \"$DB_NAME\" already exists. Use other names (SLONBASE_DB_USER=..., SLONBASE_DB_NAME=...), or set SLONBASE_DATABASE_URL."
+        fi
+        port=$(mac_psql -c 'SHOW port')
+        DATABASE_URL="postgres://$DB_USER@127.0.0.1:$port/$DB_NAME?sslmode=disable"
+    fi
+
+    # ---- first superuser
+    EMAIL=${SLONBASE_EMAIL:-}
+    [ "$CONFIGURED" = yes ] && EMAIL=
+    if [ "$CONFIGURED" = no ] && [ -z "$EMAIL" ] && (: </dev/tty) 2>/dev/null; then
+        printf '\nEmail for the first superuser: ' >/dev/tty
+        read -r EMAIL </dev/tty || EMAIL=
+    fi
+    as_user mkdir -p "$DATA" "$MAC_HOME/Library/LaunchAgents"
+    launchctl bootout "gui/$MAC_UID/slonbase" >/dev/null 2>&1 || true
+    if [ -n "$EMAIL" ]; then
+        say "Creating the first superuser"
+        PASSWORD=${SLONBASE_PASSWORD:-$(random_hex 12)}
+        # (in the environment, not the command line: the process list is world-readable)
+        export RUST_LOG=warn SLONBASE_SUPERUSER_PASSWORD="$PASSWORD" SLONBASE_SETUP_DATABASE_URL="$DATABASE_URL"
+        as_user "$BIN" setup --config "$CONFIG" \
+            --storage-path "$DATA/storage" --backups-path "$DATA/backups" \
+            --hooks-dir "$DATA/hooks" --migrations-dir "$DATA/migrations" \
+            --projects-path "$DATA/projects" --email "$EMAIL"
+        unset RUST_LOG SLONBASE_SUPERUSER_PASSWORD SLONBASE_SETUP_DATABASE_URL
+    fi
+
+    # ---- the service
+    say "Starting slonbase"
+    cat >"$TMP/slonbase.plist" <<PLIST_END
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>slonbase</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$BIN</string>
+    <string>serve</string>
+  </array>
+  <key>WorkingDirectory</key><string>$DATA</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>$DATA/slonbase.log</string>
+  <key>StandardErrorPath</key><string>$DATA/slonbase.log</string>
+</dict>
+</plist>
+PLIST_END
+    chmod 755 "$TMP"
+    chmod 644 "$TMP/slonbase.plist"
+    as_user cp "$TMP/slonbase.plist" "$PLIST"
+    STARTED=no
+    # (no login session, as over SSH alone: there is nothing to load the agent into)
+    if launchctl bootstrap "gui/$MAC_UID" "$PLIST" 2>/dev/null; then
+        STARTED=yes
+        tries=0
+        until curl -fsS http://127.0.0.1:8090/api/health >/dev/null 2>&1; do
+            tries=$((tries + 1))
+            [ "$tries" -lt 30 ] || die "slonbase does not answer on 127.0.0.1:8090. Check: $DATA/slonbase.log"
+            sleep 1
+        done
+    fi
+
+    say "slonbase is installed"
+    if [ -n "$EMAIL" ]; then
+        note "Dashboard:  http://127.0.0.1:8090/_/"
+        note "Email:      $EMAIL"
+        if [ -z "${SLONBASE_PASSWORD:-}" ]; then
+            note "Password:   $PASSWORD   (generated; shown only now. Change it in Settings > Team)"
+        fi
+    elif [ "$CONFIGURED" = yes ]; then
+        note "Your configuration and data were left as they are."
+    else
+        note "Finish in the browser with the one-time link:  grep 'setup?token' $DATA/slonbase.log"
+        note "The setup wizard asks for the database. Enter:  $DATABASE_URL"
+    fi
+    note "Config:     $CONFIG   Files and backups: $DATA"
+    note "Upgrade:    run this command again"
+    if [ "$STARTED" = no ]; then
+        note "There is no login session to start it in. Run: cd $DATA && $BIN serve"
+    fi
+}
+
 # ------------------------------------------------------------------ checks
 [ "$(id -u)" -eq 0 ] || die "run this as root: curl -fsSL $BASE_URL/install.sh | sudo sh"
+
+if [ "$(uname -s)" = Darwin ]; then
+    # (no command may read the rest of a piped script; the email is asked on /dev/tty)
+    macos_install </dev/null
+    exit 0
+fi
 
 if command -v apt-get >/dev/null 2>&1; then
     PM=apt
