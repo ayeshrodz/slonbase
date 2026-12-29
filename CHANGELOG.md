@@ -10,6 +10,17 @@ changes, listed in its **Upgrading** section.
 
 ## [2.8.7] - 2026-12-29
 
+**Fixes for a `strftime()` regression from 2.8.6, for failing project migrations, and for
+restarting and deleting projects.** Before you upgrade, check rules that use `jsonPath()` with a
+variable such as `$min`: that comparison now lets nothing through (in an `mfa.rule` it holds), and
+the collection can't be changed or imported until the rule is rewritten.
+
+<!-- site-highlights
+Filters and rules: strftime() compared with numbers no longer answers 500 on views.
+Projects: A failing migration no longer hangs creating or deleting a project.
+Several instances: Restarting a project restarts it on every instance.
+-->
+
 ### Changed
 
 - The docs say what a backup leaves out, and how to rebuild a server with projects from its
