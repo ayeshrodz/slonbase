@@ -680,6 +680,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let mut inner = Compiler {
             // aliases keep counting, so the rule's never shadow the filter's
             aliases: self.aliases,
+            stored: true,
             ..Compiler::new(&scope, &mut *self.params)
         };
         let compiled = inner.expr(&expr).map(|sql| inner.finish(sql));
@@ -736,6 +737,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         let mut inner = Compiler {
             aliases: self.aliases,
+            stored: true,
             ..Compiler::new(&scope, &mut *self.params)
         };
         let compiled = inner.expr(&expr).map(|sql| inner.finish(sql));
@@ -4050,6 +4052,30 @@ mod tests {
             assert!(!names_variable(path), "{path}");
             assert!(compile_str(&filter, false).is_ok(), "{path}");
         }
+    }
+
+    #[test]
+    fn another_collections_stored_rule_is_read_as_stored() {
+        let posts = collection();
+        let mut notes = collection();
+        notes.id = "notes_id".into();
+        notes.name = "notes".into();
+        notes.list_rule = Some("jsonPath(meta, '$ ? (@ == $v)') = true || id != ''".into());
+        let mut request = RequestInfo::new("GET");
+        request.registry = Some(std::sync::Arc::new(Registry::new(vec![
+            posts.clone(),
+            notes,
+        ])));
+        let scope = Scope {
+            collection: &posts,
+            alias: "t",
+            request: &request,
+            allow_hidden: false,
+        };
+        let filter = parse("@collection.notes.id != ''").unwrap();
+        let sql = compile(&filter, &scope, &mut Params::default()).unwrap();
+        // the rule's other half still lets records through
+        assert!(sql.contains(r#""id" IS DISTINCT FROM"#), "{sql}");
     }
 
     #[test]
