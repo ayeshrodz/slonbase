@@ -10,6 +10,16 @@ changes, listed in its **Upgrading** section.
 
 ## [2.8.6] - 2026-12-29
 
+**Security fixes for stored values that made requests fail, and streams that end after a database
+failover.** Read the Security section before you upgrade: map indexes are made again at the first
+start, and an earlier release no longer starts on the upgraded database.
+
+<!-- site-highlights
+Filters and rules: A stored value no longer makes filtered lists or API rules answer 500.
+Map indexes: Points very close to 0 no longer make writes or restores fail.
+Realtime: Streams end after a database failover, so that clients load their data again.
+-->
+
 ### Security
 
 - **A stored value fails no request.** A value that only looks like a number, such as `"1e999"` or
