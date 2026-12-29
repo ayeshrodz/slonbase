@@ -207,6 +207,11 @@ macos_install() {
         version_num=$(mac_psql -c 'SHOW server_version_num')
         [ "$version_num" -ge 150000 ] 2>/dev/null \
             || die "the PostgreSQL that answers is older than 15, which slonbase needs. Use SLONBASE_DATABASE_URL."
+        # another server may hold the port (Postgres.app, a container): only Homebrew's is written to
+        case $(mac_psql -c 'SHOW data_directory' 2>/dev/null || true) in
+            /opt/homebrew/var/postgresql@*) ;;
+            *) die "the server on port 5432 isn't Homebrew's PostgreSQL. Set SLONBASE_DATABASE_URL to a database of yours, or stop that server." ;;
+        esac
 
         say "Creating the database role and database"
         role=$(mac_psql -c "SELECT 1 FROM pg_roles WHERE rolname = '$DB_USER'")
@@ -246,7 +251,7 @@ macos_install() {
         [ "$tries" -lt 60 ] || die "the running slonbase does not stop. Check: launchctl print gui/$MAC_UID/slonbase"
         sleep 1
     done
-    if [ "$CONFIGURED" = no ] && curl -q -fsS http://127.0.0.1:8090/api/health >/dev/null 2>&1; then
+    if [ "$CONFIGURED" = no ] && curl -q -fsS --max-time 5 http://127.0.0.1:8090/api/health >/dev/null 2>&1; then
         die "something else already answers on 127.0.0.1:8090. Stop it and run this again."
     fi
     # a generated password is kept until it has been shown, whatever fails in between
@@ -304,7 +309,7 @@ PLIST_END
         launchctl bootstrap "gui/$MAC_UID" "$PLIST" || die "launchd did not start $PLIST."
         STARTED=yes
         tries=0
-        until curl -q -fsS http://127.0.0.1:8090/api/health >/dev/null 2>&1; do
+        until curl -q -fsS --max-time 5 http://127.0.0.1:8090/api/health >/dev/null 2>&1; do
             tries=$((tries + 1))
             if [ "$tries" -ge 30 ]; then
                 # a configured one may listen elsewhere
