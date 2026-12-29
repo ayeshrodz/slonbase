@@ -82,6 +82,11 @@ older_than() { # older_than <version> <version>
     [ "$(printf '%s\n%s\n' "${1%%-*}" "${2%%-*}" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = "${1%%-*}" ]
 }
 
+xml_text() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+
+# as one word of a shell command, for the commands that are printed
+shell_word() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
 macos_install() {
     [ "$(uname -m)" = arm64 ] \
         || die "slonbase is built for Apple silicon only. On an Intel Mac use Docker: $BASE_URL/docs/installation/"
@@ -101,7 +106,7 @@ macos_install() {
     BIN=/usr/local/bin/slonbase
     PLIST=$MAC_HOME/Library/LaunchAgents/slonbase.plist
     CONFIGURED=no
-    [ -s "$CONFIG" ] && grep -q '^url' "$CONFIG" 2>/dev/null && CONFIGURED=yes
+    [ -s "$CONFIG" ] && grep -q '^[[:space:]]*url[[:space:]]*=' "$CONFIG" 2>/dev/null && CONFIGURED=yes
     # an agent someone wrote for another copy of slonbase is theirs
     if [ -e "$PLIST" ] && ! grep -q "<string>$BIN</string>" "$PLIST"; then
         die "$PLIST starts another copy of slonbase. Move it away (after: launchctl bootout gui/$MAC_UID/slonbase) and run this again."
@@ -115,7 +120,10 @@ macos_install() {
     # ---- download and check, before anything changes
     say "Downloading slonbase"
     if [ -n "${SLONBASE_PACKAGE:-}" ]; then
-        archive=$SLONBASE_PACKAGE
+        case $SLONBASE_PACKAGE in
+            *.tar.gz) archive=$SLONBASE_PACKAGE ;;
+            *) die "on macOS, SLONBASE_PACKAGE is a macOS .tar.gz archive, not $SLONBASE_PACKAGE." ;;
+        esac
     else
         version=${SLONBASE_VERSION:-$(mac_newest_version)}
         [ -n "$version" ] || die "could not find a release with a macOS build. Set SLONBASE_VERSION, or see $BASE_URL/docs/installation/"
@@ -188,14 +196,16 @@ macos_install() {
         say "Creating the database role and database"
         role=$(mac_psql -c "SELECT 1 FROM pg_roles WHERE rolname = '$DB_USER'")
         owner=$(mac_psql -c "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = '$DB_NAME'")
-        if [ -e "$STATE" ] && [ "$(cat "$STATE")" = "$DB_USER $DB_NAME" ]; then
+        # the cluster too: another server may have a role and a database of the same names
+        made="$DB_USER $DB_NAME $(mac_psql -c 'SELECT system_identifier FROM pg_control_system()')"
+        if [ -e "$STATE" ] && [ "$(as_user cat "$STATE")" = "$made" ]; then
             note "Continuing an earlier install."
         elif [ "$role" = 1 ] || [ -n "$owner" ]; then
             die "the PostgreSQL role \"$DB_USER\" or database \"$DB_NAME\" already exists. Use other names (SLONBASE_DB_USER=..., SLONBASE_DB_NAME=...), or set SLONBASE_DATABASE_URL."
         fi
         as_user mkdir -p "$DATA"
         # written first, so that whatever fails next can be run again
-        printf '%s %s\n' "$DB_USER" "$DB_NAME" | as_user tee "$STATE" >/dev/null
+        printf '%s\n' "$made" | as_user tee "$STATE" >/dev/null
         # Homebrew's PostgreSQL trusts local logins, so the role needs no password
         [ "$role" = 1 ] || mac_psql -c "CREATE ROLE \"$DB_USER\" LOGIN"
         [ -n "$owner" ] || mac_psql -c "CREATE DATABASE \"$DB_NAME\" OWNER \"$DB_USER\""
@@ -224,9 +234,18 @@ macos_install() {
     if [ "$CONFIGURED" = no ] && curl -fsS http://127.0.0.1:8090/api/health >/dev/null 2>&1; then
         die "something else already answers on 127.0.0.1:8090. Stop it and run this again."
     fi
+    # a generated password is kept until it has been shown, whatever fails in between
+    PWFILE=$DATA/.install-password
     if [ -n "$EMAIL" ]; then
         say "Creating the first superuser"
-        PASSWORD=${SLONBASE_PASSWORD:-$(random_hex 12)}
+        PASSWORD=${SLONBASE_PASSWORD:-}
+        if [ -z "$PASSWORD" ]; then
+            if [ ! -s "$PWFILE" ]; then
+                random_hex 12 | as_user tee "$PWFILE" >/dev/null
+                as_user chmod 600 "$PWFILE"
+            fi
+            PASSWORD=$(as_user cat "$PWFILE")
+        fi
         # (in the environment, not the command line: the process list is world-readable)
         export RUST_LOG=warn SLONBASE_SUPERUSER_PASSWORD="$PASSWORD" SLONBASE_SETUP_DATABASE_URL="$DATABASE_URL"
         as_user "$BIN" setup --config "$CONFIG" \
@@ -252,12 +271,12 @@ macos_install() {
     <string>$BIN</string>
     <string>serve</string>
   </array>
-  <key>WorkingDirectory</key><string>$DATA</string>
+  <key>WorkingDirectory</key><string>$(xml_text "$DATA")</string>
   <key>Umask</key><integer>63</integer>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>$DATA/slonbase.log</string>
-  <key>StandardErrorPath</key><string>$DATA/slonbase.log</string>
+  <key>StandardOutPath</key><string>$(xml_text "$DATA/slonbase.log")</string>
+  <key>StandardErrorPath</key><string>$(xml_text "$DATA/slonbase.log")</string>
 </dict>
 </plist>
 PLIST_END
@@ -286,19 +305,22 @@ PLIST_END
     if [ -n "$EMAIL" ]; then
         note "Dashboard:  http://127.0.0.1:8090/_/"
         note "Email:      $EMAIL"
-        if [ -z "${SLONBASE_PASSWORD:-}" ]; then
-            note "Password:   $PASSWORD   (generated; shown only now. Change it in Settings > Team)"
-        fi
     elif [ "$CONFIGURED" = yes ]; then
         note "Your configuration and data were left as they are."
     else
-        note "Finish in the browser with the one-time link:  grep 'setup?token' $DATA/slonbase.log"
+        note "Finish in the browser with the one-time link:  grep 'setup?token' $(shell_word "$DATA/slonbase.log")"
         note "The setup wizard asks for the database. Enter:  $DATABASE_URL"
+    fi
+    if [ -s "$PWFILE" ]; then
+        if [ -z "${SLONBASE_PASSWORD:-}" ]; then
+            note "Password:   $(as_user cat "$PWFILE")   (generated; shown only now. Change it in Settings > Team)"
+        fi
+        as_user rm -f "$PWFILE"
     fi
     note "Config:     $CONFIG   Files and backups: $DATA"
     note "Upgrade:    run this command again"
     if [ "$STARTED" = no ]; then
-        note "There is no login session to start it in. Run: cd $DATA && $BIN serve"
+        note "There is no login session to start it in. Run: cd $(shell_word "$DATA") && $BIN serve"
     fi
 }
 

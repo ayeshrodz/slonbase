@@ -154,10 +154,17 @@ export function commands(rel, { candidate = false } = {}) {
     escape(`curl -fsSLO ${base}/${file}`),
     escape(`curl -fsSL ${SITE}/install.sh | sudo SLONBASE_PACKAGE="$PWD/${file}" sh`),
   );
+  // macOS takes the version instead of a file
+  const onMac = has(`slonbase-${v}-macos-arm64.tar.gz`)
+    ? lines(
+      cm("# on a Mac (Apple silicon, with Homebrew):"),
+      escape(`curl -fsSL ${SITE}/install.sh | sudo SLONBASE_VERSION=${v} sh`),
+    )
+    : null;
   out.linux = candidate
-    ? (has(deb) ? viaInstaller(deb, has(rpm) ? ` (Debian/Ubuntu shown; on Fedora/RHEL use ${rpm})` : " (Debian/Ubuntu)")
+    ? lines(has(deb) ? viaInstaller(deb, has(rpm) ? ` (Debian/Ubuntu shown; on Fedora/RHEL use ${rpm})` : " (Debian/Ubuntu)")
       : has(rpm) ? viaInstaller(rpm, " (Fedora/RHEL)")
-      : missing("Linux packages"))
+      : missing("Linux packages"), onMac)
     : lines(
       cm("# Debian, Ubuntu, Fedora, RHEL, or macOS on Apple silicon (with Homebrew): sets up PostgreSQL,"),
       cm("# installs slonbase and creates your first superuser"),

@@ -64,6 +64,9 @@ installed=$(/usr/local/bin/slonbase --version)
 echo "ok: $installed"
 
 step "C. a rerun keeps the configuration and the data"
+# indented, as TOML allows: still a configured installation
+sed -i '' 's/^url/  url/' "$config"
+[ ! -e "$HOME/slonbase/.install-password" ] || fail "the password was left on disk"
 cp "$config" "$work/config.before"
 plist=$HOME/Library/LaunchAgents/slonbase.plist
 # a setting of the user's in the agent
