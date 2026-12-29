@@ -524,6 +524,24 @@ impl App {
         self.ready(core);
     }
 
+    /// Starts a project that is being created or connected: a migration that fails is the
+    /// error, where [`App::bootstrap`] would try it again for good while the request holds up
+    /// the other projects.
+    pub(crate) async fn start_once(&self) -> Result<()> {
+        let config = self.config().effective;
+        let url = config.database.url.clone().context("no database URL")?;
+        let pool = db::connect_api(&url, &config.database)?;
+        let core = Core::start_with(pool, &url, &config, self.hooks.clone(), false).await?;
+        if let Err(err) = self.migrate(&core).await {
+            core.realtime.stop_listening();
+            return Err(MigrationFailed(format!("{err:#}")).into());
+        }
+        self.started_ok.send_replace(true);
+        core.hooks.ready(&core).await;
+        self.ready(core);
+        Ok(())
+    }
+
     /// Applies the pending JavaScript migrations once.
     pub(crate) async fn migrate(&self, core: &Arc<Core>) -> Result<()> {
         let config = self.config().effective;
@@ -617,6 +635,11 @@ struct SetupWatch {
     task: Option<tokio::task::AbortHandle>,
     stopped: bool,
 }
+
+/// What [`App::start_once`] says of a migration that failed.
+#[derive(Debug, thiserror::Error)]
+#[error("a migration failed: {0}")]
+pub(crate) struct MigrationFailed(String);
 
 /// Checks the server, applies migrations and reports whether a superuser exists.
 pub(crate) async fn prepare(pool: &Pool, key: Option<&crate::secrets::SecretsKey>) -> Result<bool> {

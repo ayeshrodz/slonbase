@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use crate::app::LoadError;
-use crate::app::{App, Mode};
+use crate::app::{App, MigrationFailed, Mode};
 use crate::auth::RequestAuth;
 use crate::collections::schema::email_key;
 use crate::config::Loaded;
@@ -949,7 +949,7 @@ impl Projects {
             };
             pool.close();
             first?;
-            project.app.bootstrap().await?;
+            project.app.start_once().await?;
             let project_core = project.app.core().map_err(|e| anyhow::anyhow!(e.message))?;
             // email links and the dashboard's title point at the project
             let main_settings = core.settings();
@@ -1012,11 +1012,10 @@ impl Projects {
                         .batch_execute(&format!("DROP ROLE IF EXISTS {}", quote_ident(role)))
                         .await;
                 }
-                Err(match err.downcast_ref::<LoadError>() {
-                    Some(err) => {
-                        ApiError::bad_request(format!("The project wasn't created: {err}"))
-                    }
-                    None => ApiError::internal(err.context("failed to create the project")),
+                Err(if err.is::<LoadError>() || err.is::<MigrationFailed>() {
+                    ApiError::bad_request(format!("The project wasn't created: {err}"))
+                } else {
+                    ApiError::internal(err.context("failed to create the project"))
                 })
             }
         }
@@ -1404,7 +1403,7 @@ impl Projects {
             crate::app::prepare(&pool, key.as_ref()).await?;
             let first = crate::superusers::create_first(&pool, email, password).await?;
             pool.close();
-            project.app.bootstrap().await?;
+            project.app.start_once().await?;
             let project_core = project.app.core().map_err(|e| anyhow::anyhow!(e.message))?;
             if matches!(first, crate::superusers::CreateFirst::Created) {
                 // a new installation: email links and the dashboard's title point at the project
@@ -1473,9 +1472,9 @@ impl Projects {
                 );
                 Err(ApiError::validation(errors))
             }
-            Err(err) if err.is::<LoadError>() => Err(ApiError::bad_request(format!(
-                "The project wasn't connected: {err}"
-            ))),
+            Err(err) if err.is::<LoadError>() || err.is::<MigrationFailed>() => Err(
+                ApiError::bad_request(format!("The project wasn't connected: {err}")),
+            ),
             // the database isn't slonbase's: whatever was applied to it stays
             Err(err) => Err(ApiError::internal(
                 err.context("failed to connect the project"),

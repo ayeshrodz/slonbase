@@ -26,6 +26,8 @@ changes, listed in its **Upgrading** section.
   saved by an earlier release, the comparison with such a path now lets nothing through (in an
   `mfa.rule` it holds), the rest of the rule reads as before, and the collection can't be changed
   or imported until the rule is rewritten.
+- **Creating or connecting a project (#646)** whose migration fails answers with the error, where
+  it never answered and no other project could be created or deleted.
 - **First superuser from the command line (#607):** a server that waits to be set up now starts
   within a few seconds of `slonbase superuser upsert`, or of a setup made on another instance.
 - **Restarting a project (#628)** restarts it on every instance, not only the one that answered.

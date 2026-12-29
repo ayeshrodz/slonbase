@@ -2586,3 +2586,47 @@ async fn delete_waits_for_a_connection_it_may_not_end() {
     tdb.drop_db().await;
     admin_exec(&admin_url, &format!("DROP ROLE IF EXISTS {main_role}")).await;
 }
+
+/// A migration that fails is the answer to creating its project, which holds up no other.
+#[cfg(feature = "js")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_migration_that_fails_is_the_answer_to_a_create() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir) = ready_app(&tdb).await;
+    let bearer = format!("Bearer {token}");
+    let admin = [("authorization", bearer.as_str())];
+    let create = |name: &str| json!({ "name": name, "superuserEmail": PROJECT_EMAIL, "superuserPassword": PROJECT_PASSWORD });
+    let migrations = dir.path().join("projects").join("blog").join("migrations");
+    std::fs::create_dir_all(&migrations).unwrap();
+    std::fs::write(
+        migrations.join("1_missing.js"),
+        "migrate((app) => { app.findCollectionByNameOrId('posts'); });",
+    )
+    .unwrap();
+
+    let answered = tokio::time::timeout(
+        Duration::from_secs(30),
+        request(&app, "POST", "/api/projects", &admin, Some(create("blog"))),
+    )
+    .await;
+    let (status, res) = answered.expect("the create is answered");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let message = res["message"].as_str().unwrap();
+    assert!(message.contains("1_missing.js"), "{message}");
+    assert!(!database_exists(&tdb, &format!("{}_blog", tdb.name)).await);
+
+    let (status, res) = request(&app, "POST", "/api/projects", &admin, Some(create("shop"))).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, _) = request(
+        &app,
+        "DELETE",
+        "/api/projects/shop?confirm=shop&backup=false",
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    tdb.drop_db().await;
+}
