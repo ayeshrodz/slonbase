@@ -35,14 +35,13 @@ async function send(who, method, path, body) {
     process.exit(1);
   }
   statuses[status] = (statuses[status] || 0) + 1;
-  // (a statement stopped for taking too long is the server's limit at work)
-  const slow = status === 503 && /took too long|timed? ?out/i.test(json?.message ?? "");
-  if (slow) slowStatements++;
   // (a batch answers 400 for a request of it that failed, whatever that one's status)
-  const inside = Object.values(json?.data?.requests ?? {}).map((r) => r?.response?.status);
-  if ((status >= 500 && !slow) || inside.some((s) => s >= 500 && s !== 503)) {
-    failures.push({ status, who, method, path, body });
-  }
+  const inside = Object.values(json?.data?.requests ?? {}).map((r) => r?.response);
+  const answers = [{ status, message: json?.message }, ...inside];
+  // (a statement stopped for taking too long is the server's limit at work)
+  const slow = (a) => a?.status === 503 && /took too long|timed? ?out/i.test(a.message ?? "");
+  if (answers.some(slow)) slowStatements++;
+  if (answers.some((a) => a?.status >= 500 && !slow(a))) failures.push({ status, who, method, path, body });
   return { status, json };
 }
 

@@ -194,8 +194,12 @@ async fn a_server_with_projects_is_rebuilt_from_its_backups() {
         assert!(status.is_success(), "{res}");
         let (status, res) = request(&new, "GET", "/p/blog/api/hello", &[], None).await;
         assert_eq!(status, StatusCode::OK, "{res}");
-        let blog = sign_in(&new, "/p/blog", PROJECT_OWNER).await;
-        assert_eq!(title_in(&new, &blog, "/p/blog").await, "blog");
+        // both keep their records
+        for project in ["blog", "shop"] {
+            let base = format!("/p/{project}");
+            let auth = sign_in(&new, &base, PROJECT_OWNER).await;
+            assert_eq!(title_in(&new, &auth, &base).await, project);
+        }
     }
     drop_project_databases(&new_db).await;
     new_db.drop_db().await;

@@ -2624,6 +2624,18 @@ async fn a_migration_that_fails_is_the_answer_to_a_create() {
     let (status, res) = request(&app, "POST", "/api/projects", &admin, Some(create("news"))).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{res}");
 
+    // nor has a migration failed when it ran and the history then can't be written
+    let docs = dir.path().join("projects").join("docs").join("migrations");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::write(
+        docs.join("1_history.js"),
+        "migrate((app) => { app.db().newQuery('ALTER TABLE _slonbase.app_migrations \
+         ADD CHECK (false) NOT VALID').execute(); });",
+    )
+    .unwrap();
+    let (status, res) = request(&app, "POST", "/api/projects", &admin, Some(create("docs"))).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{res}");
+
     let (status, res) = request(&app, "POST", "/api/projects", &admin, Some(create("shop"))).await;
     assert_eq!(status, StatusCode::OK, "{res}");
     let (status, _) = request(

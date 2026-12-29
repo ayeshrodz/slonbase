@@ -1010,7 +1010,11 @@ async fn run_one(
                                 "DELETE FROM _slonbase.app_migrations WHERE file = $1"
                             }
                         };
-                        tx.execute(sql, &[&file]).await.map_err(db_error)?;
+                        // (the history's trouble, not the migration's)
+                        tx.execute(sql, &[&file]).await.map_err(|e| {
+                            let status = axum::http::StatusCode::INTERNAL_SERVER_ERROR;
+                            ApiError::new(status, db_error(e).message)
+                        })?;
                         Ok(())
                     })
                 })
