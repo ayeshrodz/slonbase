@@ -833,15 +833,15 @@ filter: @collection.teams.name:lower != ""
 # functions of a lookup
 
 filter: geoDistance(@collection.teams.location.lon, @collection.teams.location.lat, 1, 2) < 5
-> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE WHERE ((CASE
->     WHEN num_nulls(((__c1."location" ->> 'lon')::double precision), ((__c1."location" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($2::text)::double precision - ((__c1."location" ->> 'lat')::double precision)) / 2), 2) + cos(radians(((__c1."location" ->> 'lat')::double precision))) * cos(radians(($2::text)::double precision)) * power(sin(radians(($1::text)::double precision - ((__c1."location" ->> 'lon')::double precision)) / 2), 2)))) END) < ($3::text)::double precision))
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (_slonbase.distance_km(((__c1."location" ->> 'lon')::double precision), ((__c1."location" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision, 6371) < ($3::text)::double precision))
 > $1 = "1"
 > $2 = "2"
 > $3 = "5"
 
 filter: geoDistance(@collection.teams.location.lon, @collection.teams.location.lat, 1, 2) != 5
-> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE WHERE ((CASE
->     WHEN num_nulls(((__c1."location" ->> 'lon')::double precision), ((__c1."location" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($2::text)::double precision - ((__c1."location" ->> 'lat')::double precision)) / 2), 2) + cos(radians(((__c1."location" ->> 'lat')::double precision))) * cos(radians(($2::text)::double precision)) * power(sin(radians(($1::text)::double precision - ((__c1."location" ->> 'lon')::double precision)) / 2), 2)))) END) IS DISTINCT
+> EXISTS (SELECT 1 FROM (SELECT 1) __one LEFT JOIN slonbase."teams" __c1 ON TRUE
+>     WHERE (_slonbase.distance_km(((__c1."location" ->> 'lon')::double precision), ((__c1."location" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision, 6371) IS DISTINCT
 >     FROM ($3::text)::double precision))
 > $1 = "1"
 > $2 = "2"

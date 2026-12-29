@@ -13,6 +13,35 @@ changes, listed in its **Upgrading** section.
 - The SDK guides describe the JavaScript SDK 0.4.1 and the Python SDK 0.3.2, which fix security
   problems: upgrade your apps, and the version in the address if you load the SDK from a CDN.
 
+## [2.8.6] - 2026-12-29
+
+**Security fixes for stored values that made requests fail, and streams that end after a database
+failover.** Read the Security section before you upgrade: map indexes are made again at the first
+start, and an earlier release no longer starts on the upgraded database.
+
+<!-- site-highlights
+Filters and rules: A stored value no longer makes filtered lists or API rules answer 500.
+Map indexes: Points very close to 0 no longer make writes or restores fail.
+Realtime: Streams end after a database failover, so that clients load their data again.
+-->
+
+### Security
+
+- **A stored value fails no request.** A value that only looks like a number, such as `"1e999"` or
+  a number followed by a space PostgreSQL doesn't read, made numeric filters and API rules on its
+  field answer 500, and coordinates very close to 0, or a latitude beyond 90 in a number or JSON
+  field, did the same to `geoDistance()` and `@nearest`. On a collection with a map index, a few
+  hundred points very close to 0 made most later writes fail, and a restore of them failed. Whoever
+  may write a record could store any of these. Map indexes are made again at the first start, which
+  takes as long as building them does; stored values are not changed. An index that can't be made
+  then (another statement holds the table) is named in a warning and made at a later start.
+- **Filters that answered 500 or 400.** `strftime()` of a value or modifier out of range, or of a
+  case-insensitive field; a date or number out of range given to a filter; and `jsonPath()` with
+  a method such as `.datetime()` over a stored value it can't take.
+
+The upgrade adds a database migration, so an earlier release no longer starts on the upgraded
+database.
+
 ### Fixed
 
 - **Realtime after a failover (#620):** PostgreSQL can use transaction ids again after one, and
@@ -4037,7 +4066,8 @@ The first release: a PocketBase-compatible backend on PostgreSQL.
   PocketBase 0.40.5 in CI.
 - Benchmarks against PocketBase are in [bench/README.md](https://github.com/ayeshrodz/slonbase/blob/main/bench/README.md).
 
-[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.8.5...HEAD
+[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.8.6...HEAD
+[2.8.6]: https://github.com/ayeshrodz/slonbase/compare/v2.8.5...v2.8.6
 [2.8.5]: https://github.com/ayeshrodz/slonbase/compare/v2.8.4...v2.8.5
 [2.8.4]: https://github.com/ayeshrodz/slonbase/compare/v2.8.3...v2.8.4
 [2.8.3]: https://github.com/ayeshrodz/slonbase/compare/v2.8.2...v2.8.3

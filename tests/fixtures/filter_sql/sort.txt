@@ -218,14 +218,12 @@ sort: -@nearest(embedding,[1,2,3]),title
 sort: @nearest(place,[23.32,42.69])
 > order by (_slonbase.to_num(t."place" ->> 'lon') = 0
 >     AND _slonbase.to_num(t."place" ->> 'lat') = 0) IS NOT FALSE ASC
-> order by (CASE
->     WHEN num_nulls(_slonbase.to_num(t."place" ->> 'lon'), _slonbase.to_num(t."place" ->> 'lat'), (23.32)::double precision, (42.69)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians((42.69)::double precision - _slonbase.to_num(t."place" ->> 'lat')) / 2), 2) + cos(radians(_slonbase.to_num(t."place" ->> 'lat'))) * cos(radians((42.69)::double precision)) * power(sin(radians((23.32)::double precision - _slonbase.to_num(t."place" ->> 'lon')) / 2), 2)))) END) ASC  [nullable, NULLs last]
+> order by _slonbase.distance_km(_slonbase.to_num(t."place" ->> 'lon'), _slonbase.to_num(t."place" ->> 'lat'), (23.32)::double precision, (42.69)::double precision, 6371) ASC  [nullable, NULLs last]
 
 sort: -@nearest(place,[23.32,42.69])
 > order by (_slonbase.to_num(t."place" ->> 'lon') = 0
 >     AND _slonbase.to_num(t."place" ->> 'lat') = 0) IS NOT FALSE ASC
-> order by (CASE
->     WHEN num_nulls(_slonbase.to_num(t."place" ->> 'lon'), _slonbase.to_num(t."place" ->> 'lat'), (23.32)::double precision, (42.69)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians((42.69)::double precision - _slonbase.to_num(t."place" ->> 'lat')) / 2), 2) + cos(radians(_slonbase.to_num(t."place" ->> 'lat'))) * cos(radians((42.69)::double precision)) * power(sin(radians((23.32)::double precision - _slonbase.to_num(t."place" ->> 'lon')) / 2), 2)))) END) DESC NULLS LAST  [nullable, NULLs last]
+> order by _slonbase.distance_km(_slonbase.to_num(t."place" ->> 'lon'), _slonbase.to_num(t."place" ->> 'lat'), (23.32)::double precision, (42.69)::double precision, 6371) DESC NULLS LAST  [nullable, NULLs last]
 
 sort: @nearest(area,[23.32,42.69])
 > order by t."area" <-> ST_SetSRID(ST_MakePoint(23.32, 42.69), 4326)::geography ASC  [nullable, NULLs last]

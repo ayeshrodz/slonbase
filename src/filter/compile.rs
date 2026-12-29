@@ -1015,8 +1015,16 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if !self.scope.allow_hidden && uses_like_regex(path) {
             return fail("jsonPath() can't use like_regex in a request's filter");
         }
+        let calls = calls_method(path);
         let path = self.params.push(path.clone());
-        Ok(condition(format!("({target} @? ({path})::jsonpath)")))
+        // (a method can fail the statement on a stored value, even through `@?`, which
+        // `.datetime()` does on a time with a zone compared with one without. No index serves
+        // what a method makes, and a check constraint keeps the operator)
+        Ok(condition(if calls && self.reading != Reading::Check {
+            format!("_slonbase.path_exists({target}, ({path})::jsonpath)")
+        } else {
+            format!("({target} @? ({path})::jsonpath)")
+        }))
     }
 
     /// `jsonType(field.path)`: `object`, `array`, `string`, `number`, `boolean` or `null`, and
@@ -2018,10 +2026,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
         );
         let plan = strftime_plan(format_text, &modifier_texts);
         let call = |c: &mut Self, value: &str, ty: Ty| {
-            let slow = format!(
-                "coalesce(_slonbase.strftime({format}, {}, {modifiers}, {now}), '')",
-                scalar_text(value, ty)
-            );
+            let mut time = scalar_text(value, ty);
+            // (strftime() matches patterns, which the collation of a case-insensitive field refuses)
+            if c.loose_text && matches!(ty, Ty::Text | Ty::Dyn) {
+                time = format!("({time}) COLLATE \"default\"");
+            }
+            let slow =
+                format!("coalesce(_slonbase.strftime({format}, {time}, {modifiers}, {now}), '')");
             match &plan {
                 Some(plan) if ty == Ty::Date => c.strftime_fast(plan, value, &slow).unwrap_or(slow),
                 _ => slow,
@@ -2199,17 +2210,18 @@ impl<'a, 'p> Compiler<'a, 'p> {
     }
 
     fn number_arg(&mut self, val: Val, function: &str) -> Result<String, CompileError> {
+        let literal = match &val {
+            Val::Lit(Lit::Num(n)) => Some(*n),
+            // (bound as the number read here: a cast refuses a text such as "1e-999", which
+            // this reads as 0)
+            Val::Lit(Lit::Text(t)) => t.trim().parse().ok().filter(|n: &f64| n.is_finite()),
+            _ => None,
+        };
+        if let Some(n) = literal {
+            let param = self.params.push(n.to_string());
+            return Ok(format!("({param})::double precision"));
+        }
         match val {
-            Val::Lit(Lit::Num(n)) => Ok(format!(
-                "({})::double precision",
-                self.params.push(n.to_string())
-            )),
-            Val::Lit(Lit::Text(t)) if t.trim().parse::<f64>().is_ok_and(f64::is_finite) => {
-                Ok(format!(
-                    "({})::double precision",
-                    self.params.push(t.trim().to_string())
-                ))
-            }
             Val::Scalar {
                 sql,
                 ty: Ty::Number,
@@ -3177,9 +3189,35 @@ fn convert(lit: &Lit, ty: Ty) -> Option<Converted> {
                 Lit::Text(s) => datetime::parse(s)?,
                 _ => return None,
             };
-            Some(Converted::Param(dt.to_rfc3339(), "::timestamptz"))
+            // (PostgreSQL can't read a year past 9999 as it is written; no date is stored with
+            // one, so every date is before it)
+            let written = match dt.year() {
+                10_000.. => "infinity".to_string(),
+                _ => dt.to_rfc3339(),
+            };
+            Some(Converted::Param(written, "::timestamptz"))
         }
     }
+}
+
+/// Whether a JSON path calls a method, such as `.datetime()`.
+fn calls_method(path: &str) -> bool {
+    // (a comment may stand wherever a space may)
+    let mut plain = String::with_capacity(path.len());
+    let mut rest = path;
+    while let Some((before, after)) = rest.split_once("/*") {
+        plain.push_str(before);
+        plain.push(' ');
+        rest = after.split_once("*/").map_or("", |(_, rest)| rest);
+    }
+    plain.push_str(rest);
+    plain.match_indices('(').any(|(at, _)| {
+        let head = plain[..at].trim_end();
+        // (letters of a name can be written as escapes: `\u0065`, `\x65`, `\u{65}`)
+        let before = head
+            .trim_end_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '\\' | '{' | '}'));
+        before.len() < head.len() && before.trim_end().ends_with('.')
+    })
 }
 
 /// Whether `text` is a number (`-1.5`, `.5`, `2e-3`) that PostgreSQL's `numeric` holds: its
@@ -3574,8 +3612,12 @@ fn float_numeric(sql: &str) -> String {
 /// would round it). As in [`numeric_text`], the digits and the exponent are kept far below
 /// numeric's limits, so that the cast can't fail.
 fn text_numeric(sql: &str) -> String {
-    let pattern = r"^\s*[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]{1,3})?\s*$";
-    format!("(CASE WHEN length({sql}) <= 1000 AND ({sql}) ~ '{pattern}' THEN ({sql})::numeric END)")
+    // (the spaces a cast takes: `\s` also matches ones it refuses)
+    let pattern =
+        r"^[ \t\n\r\f\v]*[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]{1,3})?[ \t\n\r\f\v]*$";
+    format!(
+        "(CASE WHEN length({sql}) <= 1000 AND ({sql}) COLLATE \"C\" ~ '{pattern}' THEN ({sql})::numeric END)"
+    )
 }
 
 /// A `LIKE` pattern that doesn't end in the middle of an escape, which PostgreSQL refuses: a
@@ -3930,7 +3972,7 @@ mod tests {
             &mut params,
         )
         .unwrap();
-        assert!(sql.contains("asin"), "{sql}");
+        assert!(sql.contains("_slonbase.distance_km("), "{sql}");
         assert!(
             sql.contains("((t.\"loc\" ->> 'lon')::double precision)"),
             "{sql}"

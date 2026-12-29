@@ -4,9 +4,8 @@
 # geoDistance, with the box an index serves
 
 filter: geoDistance(place.lon, place.lat, 23.32, 42.69) < 25
-> (((CASE
->     WHEN num_nulls(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($2::text)::double precision - ((t."place" ->> 'lat')::double precision)) / 2), 2) + cos(radians(((t."place" ->> 'lat')::double precision))) * cos(radians(($2::text)::double precision)) * power(sin(radians(($1::text)::double precision - ((t."place" ->> 'lon')::double precision)) / 2), 2)))) END) < ($3::text)::double precision)
->     AND point(_slonbase.to_num(t."place" ->> 'lon'), _slonbase.to_num(t."place" ->> 'lat')) <@ box(point(($4::text)::double precision, ($5::text)::double precision), point(($6::text)::double precision, ($7::text)::double precision)))
+> ((_slonbase.distance_km(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision, 6371) < ($3::text)::double precision)
+>     AND point(_slonbase.coordinate(t."place" ->> 'lon'), _slonbase.coordinate(t."place" ->> 'lat')) <@ box(point(($4::text)::double precision, ($5::text)::double precision), point(($6::text)::double precision, ($7::text)::double precision)))
 > $1 = "23.32"
 > $2 = "42.69"
 > $3 = "25"
@@ -16,9 +15,8 @@ filter: geoDistance(place.lon, place.lat, 23.32, 42.69) < 25
 > $7 = "42.914830683605864"
 
 filter: geoDistance(place.lon, place.lat, 23.32, 42.69) <= "25"
-> (((CASE
->     WHEN num_nulls(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($2::text)::double precision - ((t."place" ->> 'lat')::double precision)) / 2), 2) + cos(radians(((t."place" ->> 'lat')::double precision))) * cos(radians(($2::text)::double precision)) * power(sin(radians(($1::text)::double precision - ((t."place" ->> 'lon')::double precision)) / 2), 2)))) END) <= ($3::text)::double precision)
->     AND point(_slonbase.to_num(t."place" ->> 'lon'), _slonbase.to_num(t."place" ->> 'lat')) <@ box(point(($4::text)::double precision, ($5::text)::double precision), point(($6::text)::double precision, ($7::text)::double precision)))
+> ((_slonbase.distance_km(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision, 6371) <= ($3::text)::double precision)
+>     AND point(_slonbase.coordinate(t."place" ->> 'lon'), _slonbase.coordinate(t."place" ->> 'lat')) <@ box(point(($4::text)::double precision, ($5::text)::double precision), point(($6::text)::double precision, ($7::text)::double precision)))
 > $1 = "23.32"
 > $2 = "42.69"
 > $3 = "25"
@@ -28,9 +26,8 @@ filter: geoDistance(place.lon, place.lat, 23.32, 42.69) <= "25"
 > $7 = "42.914830683605864"
 
 filter: 25 > geoDistance(23.32, 42.69, place.lon, place.lat)
-> ((($3::text)::double precision > (CASE
->     WHEN num_nulls(($1::text)::double precision, ($2::text)::double precision, ((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision)) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(((t."place" ->> 'lat')::double precision) - ($2::text)::double precision) / 2), 2) + cos(radians(($2::text)::double precision)) * cos(radians(((t."place" ->> 'lat')::double precision))) * power(sin(radians(((t."place" ->> 'lon')::double precision) - ($1::text)::double precision) / 2), 2)))) END))
->     AND point(_slonbase.to_num(t."place" ->> 'lon'), _slonbase.to_num(t."place" ->> 'lat')) <@ box(point(($4::text)::double precision, ($5::text)::double precision), point(($6::text)::double precision, ($7::text)::double precision)))
+> ((($3::text)::double precision > _slonbase.distance_km(($1::text)::double precision, ($2::text)::double precision, ((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), 6371))
+>     AND point(_slonbase.coordinate(t."place" ->> 'lon'), _slonbase.coordinate(t."place" ->> 'lat')) <@ box(point(($4::text)::double precision, ($5::text)::double precision), point(($6::text)::double precision, ($7::text)::double precision)))
 > $1 = "23.32"
 > $2 = "42.69"
 > $3 = "25"
@@ -40,9 +37,8 @@ filter: 25 > geoDistance(23.32, 42.69, place.lon, place.lat)
 > $7 = "42.914830683605864"
 
 filter: 25 >= geoDistance(place.lon, place.lat, 23.32, 42.69)
-> ((($3::text)::double precision >= (CASE
->     WHEN num_nulls(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($2::text)::double precision - ((t."place" ->> 'lat')::double precision)) / 2), 2) + cos(radians(((t."place" ->> 'lat')::double precision))) * cos(radians(($2::text)::double precision)) * power(sin(radians(($1::text)::double precision - ((t."place" ->> 'lon')::double precision)) / 2), 2)))) END))
->     AND point(_slonbase.to_num(t."place" ->> 'lon'), _slonbase.to_num(t."place" ->> 'lat')) <@ box(point(($4::text)::double precision, ($5::text)::double precision), point(($6::text)::double precision, ($7::text)::double precision)))
+> ((($3::text)::double precision >= _slonbase.distance_km(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision, 6371))
+>     AND point(_slonbase.coordinate(t."place" ->> 'lon'), _slonbase.coordinate(t."place" ->> 'lat')) <@ box(point(($4::text)::double precision, ($5::text)::double precision), point(($6::text)::double precision, ($7::text)::double precision)))
 > $1 = "23.32"
 > $2 = "42.69"
 > $3 = "25"
@@ -52,57 +48,45 @@ filter: 25 >= geoDistance(place.lon, place.lat, 23.32, 42.69)
 > $7 = "42.914830683605864"
 
 filter: geoDistance(place.lon, place.lat, 23.32, 42.69) > 25
-> ((CASE
->     WHEN num_nulls(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($2::text)::double precision - ((t."place" ->> 'lat')::double precision)) / 2), 2) + cos(radians(((t."place" ->> 'lat')::double precision))) * cos(radians(($2::text)::double precision)) * power(sin(radians(($1::text)::double precision - ((t."place" ->> 'lon')::double precision)) / 2), 2)))) END) > ($3::text)::double precision)
+> (_slonbase.distance_km(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision, 6371) > ($3::text)::double precision)
 > $1 = "23.32"
 > $2 = "42.69"
 > $3 = "25"
 
 filter: geoDistance(place.lon, place.lat, 23.32, 42.69) < -1
-> ((CASE
->     WHEN num_nulls(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($2::text)::double precision - ((t."place" ->> 'lat')::double precision)) / 2), 2) + cos(radians(((t."place" ->> 'lat')::double precision))) * cos(radians(($2::text)::double precision)) * power(sin(radians(($1::text)::double precision - ((t."place" ->> 'lon')::double precision)) / 2), 2)))) END) < ($3::text)::double precision)
+> (_slonbase.distance_km(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision, 6371) < ($3::text)::double precision)
 > $1 = "23.32"
 > $2 = "42.69"
 > $3 = "-1"
 
 filter: geoDistance(place.lon, place.lat, 23.32, 42.69) < views
-> ((CASE
->     WHEN num_nulls(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($2::text)::double precision - ((t."place" ->> 'lat')::double precision)) / 2), 2) + cos(radians(((t."place" ->> 'lat')::double precision))) * cos(radians(($2::text)::double precision)) * power(sin(radians(($1::text)::double precision - ((t."place" ->> 'lon')::double precision)) / 2), 2)))) END) < t."views")
+> (_slonbase.distance_km(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision, 6371) < t."views")
 > $1 = "23.32"
 > $2 = "42.69"
 
 filter: geoDistance(place.lon, place.lat, views, 2) < 1
-> ((CASE
->     WHEN num_nulls(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), t."views", ($1::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($1::text)::double precision - ((t."place" ->> 'lat')::double precision)) / 2), 2) + cos(radians(((t."place" ->> 'lat')::double precision))) * cos(radians(($1::text)::double precision)) * power(sin(radians(t."views" - ((t."place" ->> 'lon')::double precision)) / 2), 2)))) END) < ($2::text)::double precision)
+> (_slonbase.distance_km(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), t."views", ($1::text)::double precision, 6371) < ($2::text)::double precision)
 > $1 = "2"
 > $2 = "1"
 
 filter: geoDistance(place.lon, place.lon, 1, 2) < 1
-> ((CASE
->     WHEN num_nulls(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lon')::double precision), ($1::text)::double precision, ($2::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($2::text)::double precision - ((t."place" ->> 'lon')::double precision)) / 2), 2) + cos(radians(((t."place" ->> 'lon')::double precision))) * cos(radians(($2::text)::double precision)) * power(sin(radians(($1::text)::double precision - ((t."place" ->> 'lon')::double precision)) / 2), 2)))) END) < ($3::text)::double precision)
+> (_slonbase.distance_km(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lon')::double precision), ($1::text)::double precision, ($2::text)::double precision, 6371) < ($3::text)::double precision)
 > $1 = "1"
 > $2 = "2"
 > $3 = "1"
 
 filter: geoDistance(meta.lon, meta.lat, 1, 2) < 1
-> ((CASE
->     WHEN num_nulls(_slonbase.to_num((t."meta" #>> '{"lon"}'::text[])), _slonbase.to_num((t."meta" #>> '{"lat"}'::text[])), ($1::text)::double precision, ($2::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($2::text)::double precision - _slonbase.to_num((t."meta" #>> '{"lat"}'::text[]))) / 2), 2) + cos(radians(_slonbase.to_num((t."meta" #>> '{"lat"}'::text[])))) * cos(radians(($2::text)::double precision)) * power(sin(radians(($1::text)::double precision - _slonbase.to_num((t."meta" #>> '{"lon"}'::text[]))) / 2), 2)))) END) < ($3::text)::double precision)
+> (_slonbase.distance_km(_slonbase.to_num((t."meta" #>> '{"lon"}'::text[])), _slonbase.to_num((t."meta" #>> '{"lat"}'::text[])), ($1::text)::double precision, ($2::text)::double precision, 6371) < ($3::text)::double precision)
 > $1 = "1"
 > $2 = "2"
 > $3 = "1"
 
 filter: geoDistance(author.home.lon, author.home.lat, "1", total) < 1
-> ((CASE WHEN num_nulls((SELECT ((__r1."home" ->> 'lon')::double precision) AS v
+> (_slonbase.distance_km((SELECT ((__r1."home" ->> 'lon')::double precision) AS v
 >     FROM slonbase."users" __r1
 >      WHERE __r1."id" = t."author" LIMIT 1), (SELECT ((__r2."home" ->> 'lat')::double precision) AS v
 >     FROM slonbase."users" __r2
->      WHERE __r2."id" = t."author" LIMIT 1), ($1::text)::double precision, (t."total")::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians((t."total")::double precision - (SELECT ((__r2."home" ->> 'lat')::double precision) AS v
->     FROM slonbase."users" __r2
->      WHERE __r2."id" = t."author" LIMIT 1)) / 2), 2) + cos(radians((SELECT ((__r2."home" ->> 'lat')::double precision) AS v
->     FROM slonbase."users" __r2
->      WHERE __r2."id" = t."author" LIMIT 1))) * cos(radians((t."total")::double precision)) * power(sin(radians(($1::text)::double precision - (SELECT ((__r1."home" ->> 'lon')::double precision) AS v
->     FROM slonbase."users" __r1
->      WHERE __r1."id" = t."author" LIMIT 1)) / 2), 2)))) END) < ($2::text)::double precision)
+>      WHERE __r2."id" = t."author" LIMIT 1), ($1::text)::double precision, (t."total")::double precision, 6371) < ($2::text)::double precision)
 > $1 = "1"
 > $2 = "1"
 

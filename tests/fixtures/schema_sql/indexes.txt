@@ -26,7 +26,7 @@ create: {"id": "pbc_1", "name": "posts", "indexes": ["CREATE INDEX `i_title` ON 
 > CREATE INDEX "i_at_desc" ON slonbase."posts" ("at" DESC NULLS LAST)
 > CREATE INDEX "i_tags" ON slonbase."posts" USING gin ("tags" jsonb_path_ops)
 > CREATE INDEX "i_trgm" ON slonbase."posts" USING gin ("title" gin_trgm_ops)
-> CREATE INDEX "i_place" ON slonbase."posts" USING gist ((point(_slonbase.to_num("place" ->> 'lon'), _slonbase.to_num("place" ->> 'lat'))))
+> CREATE INDEX "i_place" ON slonbase."posts" USING gist ((point(_slonbase.coordinate("place" ->> 'lon'), _slonbase.coordinate("place" ->> 'lat'))))
 > CREATE INDEX "i_area" ON slonbase."posts" USING gist ("area")
 > CREATE INDEX "i_vec" ON slonbase."posts" USING hnsw ("embedding" vector_l2_ops)
 > CREATE INDEX "i_brin" ON slonbase."posts" USING brin ("views")
