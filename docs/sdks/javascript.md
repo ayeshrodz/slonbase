@@ -13,13 +13,13 @@ npm install slonbase
 Without a build step, load it from a CDN. In a module script:
 
 ```js
-import Slonbase from "https://cdn.jsdelivr.net/npm/slonbase@0.4.0/+esm";
+import Slonbase from "https://cdn.jsdelivr.net/npm/slonbase@0.4.1/+esm";
 ```
 
 Or with a plain script tag, which defines `Slonbase`:
 
 ```html
-<script src="https://cdn.jsdelivr.net/npm/slonbase@0.4.0"></script>
+<script src="https://cdn.jsdelivr.net/npm/slonbase@0.4.1"></script>
 ```
 
 ## Connect and sign in
@@ -66,7 +66,8 @@ await posts.delete(post.id);
 ```
 
 Put every value that comes from a person through `sb.filter()`, which quotes it. A value that ends
-with a backslash is refused with a `TypeError`.
+with a backslash, or that is `undefined`, is refused with a `TypeError`. To look for empty fields,
+pass `null`.
 
 Several writes that all apply, or none, once batch requests are turned on in the settings:
 

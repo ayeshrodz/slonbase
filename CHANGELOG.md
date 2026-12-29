@@ -8,6 +8,11 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Changed
+
+- The SDK guides describe the JavaScript SDK 0.4.1 and the Python SDK 0.3.2, which fix security
+  problems: upgrade your apps, and the version in the address if you load the SDK from a CDN.
+
 ### Fixed
 
 - **Realtime right after a start (#625):** a subscription made before the server had first read
