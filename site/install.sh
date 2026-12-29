@@ -48,6 +48,8 @@ for _name in "$DB_USER" "$DB_NAME"; do
     esac
 done
 
+random_hex() { od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'; }
+
 # ------------------------------------------------------------------ macOS
 # Homebrew and slonbase belong to the user who ran sudo: only /usr/local is written as root.
 
@@ -69,7 +71,15 @@ mac_newest_version() {
 }
 
 older_than() { # older_than <version> <version>
-    [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = "$1" ]
+    [ "$1" != "$2" ] || return 1
+    if [ "${1%%-*}" = "${2%%-*}" ]; then
+        # the same numbers: a candidate (1.2.3-rc.1) is older than the release
+        case $1 in *-*) ;; *) return 1 ;; esac
+        case $2 in *-*) ;; *) return 0 ;; esac
+        [ "$(printf '%s\n%s\n' "${1##*.}" "${2##*.}" | sort -n | head -n 1)" = "${1##*.}" ]
+        return
+    fi
+    [ "$(printf '%s\n%s\n' "${1%%-*}" "${2%%-*}" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = "${1%%-*}" ]
 }
 
 macos_install() {
@@ -78,7 +88,9 @@ macos_install() {
     MAC_USER=${SUDO_USER:-}
     { [ -n "$MAC_USER" ] && [ "$MAC_USER" != root ]; } \
         || die "run this with sudo from your own account: curl -fsSL $BASE_URL/install.sh | sudo sh"
-    MAC_HOME=$(dscl . -read "/Users/$MAC_USER" NFSHomeDirectory | sed 's/^NFSHomeDirectory: *//')
+    # (a path with a space comes on a line of its own)
+    MAC_HOME=$(dscl . -read "/Users/$MAC_USER" NFSHomeDirectory \
+        | sed -e 's/^NFSHomeDirectory://' -e 's/^ *//' -e '/^$/d')
     [ -d "$MAC_HOME" ] || die "can't find the home folder of $MAC_USER."
     MAC_UID=$(id -u "$MAC_USER")
     BREW=/opt/homebrew/bin/brew
@@ -95,8 +107,10 @@ macos_install() {
         die "$PLIST starts another copy of slonbase. Move it away (after: launchctl bootout gui/$MAC_UID/slonbase) and run this again."
     fi
 
-    TMP=$(mktemp -d)
+    # under /tmp, where the user can run what is unpacked; only root can write there
+    TMP=$(mktemp -d /tmp/slonbase-install.XXXXXX)
     trap 'rm -rf "$TMP"' EXIT
+    chmod 755 "$TMP"
 
     # ---- download and check, before anything changes
     say "Downloading slonbase"
@@ -114,13 +128,15 @@ macos_install() {
         archive=$TMP/$name
     fi
     mkdir "$TMP/unpacked"
-    tar -xzf "$archive" -C "$TMP/unpacked"
-    new=$("$TMP/unpacked/slonbase" --version | awk '{print $2}')
+    # -o: the files are root's, not those of whoever had that number where they were packed
+    tar -xzof "$archive" -C "$TMP/unpacked"
+    chmod 755 "$TMP/unpacked" "$TMP/unpacked/slonbase"
+    new=$(as_user "$TMP/unpacked/slonbase" --version | awk '{print $2}')
     [ -n "$new" ] || die "the downloaded slonbase does not run on this Mac."
 
     say "Installing slonbase $new"
     old=
-    [ -x "$BIN" ] && old=$("$BIN" --version | awk '{print $2}')
+    [ -x "$BIN" ] && old=$(as_user "$BIN" --version | awk '{print $2}')
     # a database that a newer version has migrated can't go back
     if [ -n "$old" ] && older_than "$new" "$old"; then
         note "slonbase $old is installed, which is newer: keeping it."
@@ -134,6 +150,8 @@ macos_install() {
 
     # ---- PostgreSQL
     DATABASE_URL=${SLONBASE_DATABASE_URL:-}
+    # what this script made, so that a rerun continues it and nothing else is taken over
+    STATE=$DATA/.install-database
     if [ "$CONFIGURED" = yes ]; then
         say "slonbase is already set up here ($CONFIG): only installing the newest version"
     elif [ -n "$DATABASE_URL" ]; then
@@ -141,19 +159,26 @@ macos_install() {
     else
         formula=$(as_user "$BREW" list --formula -1 \
             | grep -E '^postgresql@(1[5-9]|[2-9][0-9])$' | sort -t@ -k2,2n | tail -n 1 || true)
-        if [ -z "$formula" ]; then
-            formula=postgresql@16
-            say "Installing PostgreSQL ($formula, with Homebrew)"
-            as_user "$BREW" install "$formula"
+        if nc -z 127.0.0.1 5432 >/dev/null 2>&1; then
+            [ -n "$formula" ] \
+                || die "a server that isn't Homebrew's PostgreSQL 15 or newer listens on port 5432. Set SLONBASE_DATABASE_URL to a database of yours, or stop that server."
+            say "PostgreSQL is already running"
+            PG_PREFIX=$(as_user "$BREW" --prefix "$formula")
         else
-            say "PostgreSQL is already installed ($formula)"
+            if [ -z "$formula" ]; then
+                formula=postgresql@16
+                say "Installing PostgreSQL ($formula, with Homebrew)"
+                as_user "$BREW" install "$formula"
+            else
+                say "PostgreSQL is already installed ($formula)"
+            fi
+            PG_PREFIX=$(as_user "$BREW" --prefix "$formula")
+            as_user "$BREW" services start "$formula" >/dev/null
         fi
-        PG_PREFIX=$(as_user "$BREW" --prefix "$formula")
-        as_user "$BREW" services start "$formula" >/dev/null
         tries=0
         until mac_psql -c 'SELECT 1' >/dev/null 2>&1; do
             tries=$((tries + 1))
-            [ "$tries" -lt 30 ] || die "PostgreSQL does not answer. Check: brew services info $formula"
+            [ "$tries" -lt 30 ] || die "PostgreSQL does not let $MAC_USER in. Check: brew services info $formula, or set SLONBASE_DATABASE_URL."
             sleep 1
         done
         version_num=$(mac_psql -c 'SHOW server_version_num')
@@ -163,15 +188,17 @@ macos_install() {
         say "Creating the database role and database"
         role=$(mac_psql -c "SELECT 1 FROM pg_roles WHERE rolname = '$DB_USER'")
         owner=$(mac_psql -c "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = '$DB_NAME'")
-        # Homebrew's PostgreSQL trusts local logins, so the role needs no password
-        if [ "$role" != 1 ] && [ -z "$owner" ]; then
-            mac_psql -c "CREATE ROLE \"$DB_USER\" LOGIN"
-            mac_psql -c "CREATE DATABASE \"$DB_NAME\" OWNER \"$DB_USER\""
-        elif [ "$owner" = "$DB_USER" ]; then
+        if [ -e "$STATE" ] && [ "$(cat "$STATE")" = "$DB_USER $DB_NAME" ]; then
             note "Continuing an earlier install."
-        else
+        elif [ "$role" = 1 ] || [ -n "$owner" ]; then
             die "the PostgreSQL role \"$DB_USER\" or database \"$DB_NAME\" already exists. Use other names (SLONBASE_DB_USER=..., SLONBASE_DB_NAME=...), or set SLONBASE_DATABASE_URL."
         fi
+        as_user mkdir -p "$DATA"
+        # written first, so that whatever fails next can be run again
+        printf '%s %s\n' "$DB_USER" "$DB_NAME" | as_user tee "$STATE" >/dev/null
+        # Homebrew's PostgreSQL trusts local logins, so the role needs no password
+        [ "$role" = 1 ] || mac_psql -c "CREATE ROLE \"$DB_USER\" LOGIN"
+        [ -n "$owner" ] || mac_psql -c "CREATE DATABASE \"$DB_NAME\" OWNER \"$DB_USER\""
         port=$(mac_psql -c 'SHOW port')
         DATABASE_URL="postgres://$DB_USER@127.0.0.1:$port/$DB_NAME?sslmode=disable"
     fi
@@ -184,7 +211,19 @@ macos_install() {
         read -r EMAIL </dev/tty || EMAIL=
     fi
     as_user mkdir -p "$DATA" "$MAC_HOME/Library/LaunchAgents"
+    # the log (with the setup link), backups and files are for this user only, as on Linux
+    [ "$CONFIGURED" = yes ] || as_user chmod 700 "$DATA"
+    # bootout returns before the server has stopped
     launchctl bootout "gui/$MAC_UID/slonbase" >/dev/null 2>&1 || true
+    tries=0
+    while launchctl print "gui/$MAC_UID/slonbase" >/dev/null 2>&1; do
+        tries=$((tries + 1))
+        [ "$tries" -lt 60 ] || die "the running slonbase does not stop. Check: launchctl print gui/$MAC_UID/slonbase"
+        sleep 1
+    done
+    if [ "$CONFIGURED" = no ] && curl -fsS http://127.0.0.1:8090/api/health >/dev/null 2>&1; then
+        die "something else already answers on 127.0.0.1:8090. Stop it and run this again."
+    fi
     if [ -n "$EMAIL" ]; then
         say "Creating the first superuser"
         PASSWORD=${SLONBASE_PASSWORD:-$(random_hex 12)}
@@ -194,12 +233,15 @@ macos_install() {
             --storage-path "$DATA/storage" --backups-path "$DATA/backups" \
             --hooks-dir "$DATA/hooks" --migrations-dir "$DATA/migrations" \
             --projects-path "$DATA/projects" --email "$EMAIL"
+        as_user rm -f "$STATE"
         unset RUST_LOG SLONBASE_SUPERUSER_PASSWORD SLONBASE_SETUP_DATABASE_URL
     fi
 
     # ---- the service
     say "Starting slonbase"
-    cat >"$TMP/slonbase.plist" <<PLIST_END
+    # an agent that is already there may hold settings (environment variables) of the user's
+    if [ ! -e "$PLIST" ]; then
+        as_user tee "$PLIST" >/dev/null <<PLIST_END
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -211,6 +253,7 @@ macos_install() {
     <string>serve</string>
   </array>
   <key>WorkingDirectory</key><string>$DATA</string>
+  <key>Umask</key><integer>63</integer>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>StandardOutPath</key><string>$DATA/slonbase.log</string>
@@ -218,17 +261,23 @@ macos_install() {
 </dict>
 </plist>
 PLIST_END
-    chmod 755 "$TMP"
-    chmod 644 "$TMP/slonbase.plist"
-    as_user cp "$TMP/slonbase.plist" "$PLIST"
+    fi
     STARTED=no
     # (no login session, as over SSH alone: there is nothing to load the agent into)
-    if launchctl bootstrap "gui/$MAC_UID" "$PLIST" 2>/dev/null; then
+    if launchctl print "gui/$MAC_UID" >/dev/null 2>&1; then
+        launchctl bootstrap "gui/$MAC_UID" "$PLIST" || die "launchd did not start $PLIST."
         STARTED=yes
         tries=0
         until curl -fsS http://127.0.0.1:8090/api/health >/dev/null 2>&1; do
             tries=$((tries + 1))
-            [ "$tries" -lt 30 ] || die "slonbase does not answer on 127.0.0.1:8090. Check: $DATA/slonbase.log"
+            if [ "$tries" -ge 30 ]; then
+                # a configured one may listen elsewhere
+                if [ "$CONFIGURED" = yes ] && launchctl print "gui/$MAC_UID/slonbase" | grep -q 'state = running'; then
+                    note "It is running, but not answering on 127.0.0.1:8090. Check: $DATA/slonbase.log"
+                    break
+                fi
+                die "slonbase does not answer on 127.0.0.1:8090. Check: $DATA/slonbase.log"
+            fi
             sleep 1
         done
     fi
@@ -278,8 +327,6 @@ esac
 
 SYSTEMD=no
 [ -d /run/systemd/system ] && SYSTEMD=yes
-
-random_hex() { od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'; }
 
 run_as() { # run_as <user> <command...>
     _user=$1

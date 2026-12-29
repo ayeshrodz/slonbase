@@ -61,7 +61,7 @@ offers one older than 15, as Ubuntu 22.04 does, it stops before installing anyth
 On a Mac it needs [Homebrew](https://brew.sh/) and is
 [experimental](docs/installation.md#macos): it installs the release's binary, not a package.
 
-slonbase then listens on the server itself only. The script shows the SSH tunnel that opens the
+slonbase then listens on the machine itself only. On a Linux server the script shows the SSH tunnel that opens the
 dashboard on your computer, and the [production guide](docs/deployment.md#reverse-proxy) covers HTTPS
 on your own domain.
 

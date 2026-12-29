@@ -320,7 +320,8 @@ curl -fsSL https://slonbase.com/install.sh | sudo sh
 It downloads the newest release that has a macOS archive, checks it against `SHA256SUMS`, and:
 
 - installs PostgreSQL 16 with Homebrew, unless a `postgresql@15` or newer is already installed,
-  and starts it;
+  and starts it (a server already on port 5432 is used when it is Homebrew's, else the script
+  stops and asks for `SLONBASE_DATABASE_URL`);
 - creates a role and a database for slonbase;
 - puts `slonbase` in `/usr/local/bin`, and keeps the configuration (`slonbase.toml`) and the data
   in `~/slonbase`;
@@ -328,7 +329,8 @@ It downloads the newest release that has a macOS archive, checks it against `SHA
   log in and restarts it if it stops.
 
 Run the same command to upgrade; back up first ([Upgrading](#upgrading)). It doesn't replace a
-newer version with an older one, or an agent that starts another copy of slonbase.
+newer version with an older one, or an agent that starts another copy of slonbase. An agent it
+finds is kept, with any environment variables you added to it.
 
 To remove it: `launchctl bootout gui/$(id -u)/slonbase`, then delete
 `~/Library/LaunchAgents/slonbase.plist` and `/usr/local/bin/slonbase`. `~/slonbase` holds your

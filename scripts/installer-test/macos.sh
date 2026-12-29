@@ -19,7 +19,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
 health=http://127.0.0.1:8090/api/health
 config=$HOME/slonbase/slonbase.toml
-password=installer-test-password
+password=
 
 step() { printf '\n######## %s\n' "$*"; }
 fail() { printf '\nFAIL: %s\n' "$*" >&2; exit 1; }
@@ -50,19 +50,28 @@ grep -q "does not match SHA256SUMS" "$work/a.log" || { cat "$work/a.log"; fail "
 echo "ok: refused, nothing installed"
 
 step "B. a fresh install"
-installer SLONBASE_EMAIL=a@example.com SLONBASE_PASSWORD="$password" || fail "the install failed"
+# no password given, as in the documented command: the script makes one
+installer SLONBASE_EMAIL=a@example.com >"$work/b.log" 2>&1 || { cat "$work/b.log"; fail "the install failed"; }
+password=$(sed -n 's/^ *Password: *\([0-9a-f]*\) .*/\1/p' "$work/b.log")
+[ -n "$password" ] || fail "no password was shown"
 curl -fsS "$health" >/dev/null || fail "slonbase does not answer"
 sign_in || fail "the superuser can't sign in"
 [ "$(stat -f '%Su %Lp' "$config")" = "$(id -un) 600" ] || fail "the configuration is $(stat -f '%Su %Lp' "$config")"
 [ "$(stat -f '%Su' /usr/local/bin/slonbase)" = root ] || fail "the binary is not root's"
 launchctl print "gui/$(id -u)/slonbase" >/dev/null || fail "no launchd agent"
+[ "$(stat -f '%Lp' "$HOME/slonbase")" = 700 ] || fail "others can open ~/slonbase"
 installed=$(/usr/local/bin/slonbase --version)
 echo "ok: $installed"
 
 step "C. a rerun keeps the configuration and the data"
 cp "$config" "$work/config.before"
+plist=$HOME/Library/LaunchAgents/slonbase.plist
+# a setting of the user's in the agent
+plutil -insert EnvironmentVariables -json '{"RUST_LOG":"info"}' "$plist"
+cp "$plist" "$work/plist.before"
 installer >"$work/c.log" 2>&1 || { cat "$work/c.log"; fail "the rerun failed"; }
 cmp -s "$config" "$work/config.before" || fail "the configuration changed"
+cmp -s "$plist" "$work/plist.before" || fail "the launchd agent changed"
 curl -fsS "$health" >/dev/null || fail "slonbase does not answer"
 sign_in || fail "the superuser can't sign in any more"
 echo "ok"
