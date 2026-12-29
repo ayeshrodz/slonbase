@@ -426,8 +426,20 @@ export async function flows({ browser, base, api, email, password, viewport, fai
     await signIn(page);
     await visit(page, "/data/shortcuts/settings");
     await page.getByLabel("Name").fill("shortcut_keys");
-    await page.getByRole("tab", { name: "API rules" }).click();
-    await page.keyboard.press("Control+s");
+    // (pressed as soon as the other tab is drawn, before a frame has passed)
+    await page.evaluate(
+      () =>
+        new Promise((done) => {
+          const tab = [...document.querySelectorAll('[role="tab"]')].find((t) => t.textContent.includes("API rules"));
+          new MutationObserver((_, observer) => {
+            if (tab.getAttribute("aria-selected") !== "true") return;
+            observer.disconnect();
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, cancelable: true }));
+            done();
+          }).observe(tab, { attributes: true });
+          tab.click();
+        }),
+    );
     await page.waitForFunction(() => location.hash.startsWith("#/data/shortcut_keys"));
     expect(page.url().endsWith("/data/shortcut_keys/rules"), `shortcut keys: Ctrl+S after a change of tab leads to ${page.url().split("#")[1]}`);
     // F fits the diagram as the button does, also once the legend (which takes room) is hidden

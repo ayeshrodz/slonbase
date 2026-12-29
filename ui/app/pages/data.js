@@ -1,6 +1,6 @@
 // The data workspace: the collections panel and a collection's tabs. Schema, rules,
 // indexes, auth options and settings edit one draft, saved from the floating save bar.
-import { html, useState, useEffect, useRef, useMemo, useStore, navigate, route, match, cx, lazy } from "../lib/core.js";
+import { html, useState, useEffect, useLayoutEffect, useRef, useMemo, useStore, navigate, route, match, cx, lazy } from "../lib/core.js";
 import { api, enc } from "../lib/api.js";
 import { app, loadCollections, upsertCollection, removeCollection, collectionByName, retryCollections } from "../lib/state.js";
 import { useUnsaved } from "../lib/guard.js";
@@ -524,7 +524,9 @@ function CollectionView({ collection, tab, recordId }) {
     }
   };
 
-  useEffect(() => {
+  // (set as the page is drawn, not a moment later: a key pressed right after a change of tab is
+  // for that tab)
+  useLayoutEffect(() => {
     const fn = (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "s" && dirty) {
         e.preventDefault();

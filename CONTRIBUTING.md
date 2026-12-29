@@ -138,10 +138,9 @@ figures and everything over the limits.
 and unused names, and Preact hooks that don't list what they depend on. Where a hook leaves a
 dependency out on purpose, say why on an `eslint-disable-next-line` line.
 
-The unused imports there already are listed in `ui/test/eslint-suppressions.json`
+The unused imports there already are listed in `ui/test/lint-unused.txt`, by file and name
 ([#590](https://github.com/ayeshrodz/slonbase/issues/590)). Like the structure check's list, it
-only gets shorter: when you remove one, run `npm run lint -- --prune-suppressions` and commit
-the file.
+only gets shorter: when you remove one, delete its line (the check names it).
 
 ## Signing off your commits
 

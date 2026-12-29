@@ -4,7 +4,7 @@
   "description": "Accessibility, screenshot and lint checks of the dashboard (see README.md)",
   "type": "module",
   "scripts": {
-    "lint": "cd ../.. && eslint -c ui/test/eslint.config.js --suppressions-location ui/test/eslint-suppressions.json ui/app src/js"
+    "lint": "node lint.mjs"
   },
   "dependencies": {
     "axe-core": "4.10.3",
