@@ -36,7 +36,8 @@ impl Drift<'_> {
 }
 
 fn has_definitions(c: &Collection) -> bool {
-    !c.is_view()
+    // (a materialized view has indexes of its own)
+    (!c.is_view() || c.materialized)
         && (!c.indexes.is_empty()
             || !c.constraints.is_empty()
             || c.fields.iter().any(Field::is_generated))

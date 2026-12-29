@@ -8,6 +8,23 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Security
+
+- **A stored value fails no request.** A value that only looks like a number, such as `"1e999"` or
+  a number followed by a space PostgreSQL doesn't read, made numeric filters and API rules on its
+  field answer 500, and coordinates very close to 0, or a latitude beyond 90 in a number or JSON
+  field, did the same to `geoDistance()` and `@nearest`. On a collection with a map index, a few
+  hundred points very close to 0 made most later writes fail, and a restore of them failed. Whoever
+  may write a record could store any of these. Map indexes are made again at the first start, which
+  takes as long as building them does; stored values are not changed. An index that can't be made
+  then (another statement holds the table) is named in a warning and made at a later start.
+- **Filters that answered 500 or 400.** `strftime()` of a value or modifier out of range, or of a
+  case-insensitive field; a date or number out of range given to a filter; and `jsonPath()` with
+  a method such as `.datetime()` over a stored value it can't take.
+
+The upgrade adds a database migration, so an earlier release no longer starts on the upgraded
+database.
+
 ### Fixed
 
 - **Realtime after a failover (#620):** PostgreSQL can use transaction ids again after one, and

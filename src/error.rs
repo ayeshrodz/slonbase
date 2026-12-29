@@ -141,6 +141,8 @@ impl ApiError {
                     || *code == SqlState::UNTRANSLATABLE_CHARACTER
                     || *code == SqlState::DATETIME_FIELD_OVERFLOW
                     || *code == SqlState::INVALID_DATETIME_FORMAT
+                    // (a year long before 1)
+                    || *code == SqlState::INVALID_TIME_ZONE_DISPLACEMENT_VALUE
             )
         });
         if unstorable {

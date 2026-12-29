@@ -56,9 +56,8 @@ filter: author.name = "Ann"
 > $1 = "Ann"
 
 filter: geoDistance(place.lon, place.lat, 1, 2) < 5
-> (((CASE
->     WHEN num_nulls(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision) = 0 THEN 2 * 6371 * asin(least(1, sqrt(power(sin(radians(($2::text)::double precision - ((t."place" ->> 'lat')::double precision)) / 2), 2) + cos(radians(((t."place" ->> 'lat')::double precision))) * cos(radians(($2::text)::double precision)) * power(sin(radians(($1::text)::double precision - ((t."place" ->> 'lon')::double precision)) / 2), 2)))) END) < ($3::text)::double precision)
->     AND point(_slonbase.to_num(t."place" ->> 'lon'), _slonbase.to_num(t."place" ->> 'lat')) <@ box(point(($4::text)::double precision, ($5::text)::double precision), point(($6::text)::double precision, ($7::text)::double precision)))
+> ((_slonbase.distance_km(((t."place" ->> 'lon')::double precision), ((t."place" ->> 'lat')::double precision), ($1::text)::double precision, ($2::text)::double precision, 6371) < ($3::text)::double precision)
+>     AND point(_slonbase.coordinate(t."place" ->> 'lon'), _slonbase.coordinate(t."place" ->> 'lat')) <@ box(point(($4::text)::double precision, ($5::text)::double precision), point(($6::text)::double precision, ($7::text)::double precision)))
 > $1 = "1"
 > $2 = "2"
 > $3 = "5"

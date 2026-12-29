@@ -145,7 +145,7 @@ filter: price = total
 
 filter: price = meta.n
 > (t."price" = (CASE WHEN length((t."meta" #>> '{"n"}'::text[])) <= 1000
->     AND ((t."meta" #>> '{"n"}'::text[])) ~ '^\s*[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]{1,3})?\s*$' THEN ((t."meta" #>> '{"n"}'::text[]))::numeric END))
+>     AND ((t."meta" #>> '{"n"}'::text[])) COLLATE "C" ~ '^[ \t\n\r\f\v]*[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]{1,3})?[ \t\n\r\f\v]*$' THEN ((t."meta" #>> '{"n"}'::text[]))::numeric END))
 
 filter: price > views
 > (t."price" > (t."views")::text::numeric)

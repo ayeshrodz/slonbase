@@ -212,12 +212,7 @@ fn read(bytes: &mut &[u8], round: bool) -> Option<Value> {
 /// The SQL of the great-circle distance in kilometers between two places given in degrees:
 /// NULL when a coordinate is.
 pub fn distance_sql(lon1: &str, lat1: &str, lon2: &str, lat2: &str) -> String {
-    // (least() passes over a NULL, which would make a missing place 20015 km away)
-    format!(
-        "(CASE WHEN num_nulls({lon1}, {lat1}, {lon2}, {lat2}) = 0 THEN \
-         2 * {EARTH_KM} * asin(least(1, sqrt(power(sin(radians({lat2} - {lat1}) / 2), 2) + \
-         cos(radians({lat1})) * cos(radians({lat2})) * power(sin(radians({lon2} - {lon1}) / 2), 2)))) END)"
-    )
+    format!("_slonbase.distance_km({lon1}, {lat1}, {lon2}, {lat2}, {EARTH_KM})")
 }
 
 /// The SQL of the longitude and the latitude of a `geoPoint` column, as numbers.
@@ -229,10 +224,12 @@ pub fn lon_lat_sql(column: &str) -> (String, String) {
 }
 
 /// The SQL of the point of a `geoPoint` column, as its GiST index and the filters that use it
-/// both write it.
+/// both write it. (Not [`lon_lat_sql`]'s numbers: `coordinate()` keeps those the index can't
+/// measure out of it.)
 pub fn point_sql(column: &str) -> String {
-    let (lon, lat) = lon_lat_sql(column);
-    format!("point({lon}, {lat})")
+    format!(
+        "point(_slonbase.coordinate({column} ->> 'lon'), _slonbase.coordinate({column} ->> 'lat'))"
+    )
 }
 
 /// A box of degrees holding every place within `km` of a place, as
