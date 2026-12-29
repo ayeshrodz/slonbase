@@ -8,6 +8,12 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Realtime right after a start (#625):** a subscription made before the server had first read
+  the events could miss one written just then. It now waits for that read, and is answered 503 if
+  it takes more than 3 seconds.
+
 ## [2.8.6] - 2026-12-29
 
 **Security fixes for stored values that made requests fail, and streams that end after a database

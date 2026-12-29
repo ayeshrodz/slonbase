@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use futures_util::FutureExt;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -3793,4 +3794,78 @@ async fn events_arrive_where_the_wal_statistics_are_kept_back() {
     let admin_url = tdb.admin_url.clone();
     tdb.drop_db().await;
     admin_exec(&admin_url, &format!("DROP ROLE {role}")).await;
+}
+
+/// A subscription made before the poller's first read waits for it: what is written after the
+/// subscription is accepted would otherwise count as older than it.
+#[tokio::test]
+async fn a_subscription_right_after_a_start_misses_no_event() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let held = Arc::new(std::sync::Mutex::new(None));
+    let mut extensions = slonbase::Extensions::default();
+    {
+        let held = held.clone();
+        extensions.hooks.on_core_loaded(move |core| {
+            // (no task of the core has run yet on this single thread)
+            let guard = core.realtime.hold_polling().now_or_never();
+            *held.lock().unwrap() = Some(guard.expect("nothing holds the poller"));
+        });
+    }
+    let (app, admin, _dir) = ready_app_with(&tdb, extensions).await;
+    let posts = json!({
+        "name": "posts", "listRule": "", "viewRule": "",
+        "fields": [{ "name": "title", "type": "text" }],
+    });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(posts)).await;
+    let mut stream = Stream::open(&app).await;
+    let subscribing = {
+        let (app, id) = (app.clone(), stream.client_id.clone());
+        tokio::spawn(async move { subscribe(&app, None, &id, &["posts/*"]).await })
+    };
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert!(
+        !subscribing.is_finished(),
+        "accepted before events are read"
+    );
+
+    held.lock().unwrap().take();
+    assert_eq!(subscribing.await.unwrap(), StatusCode::NO_CONTENT);
+    let body = json!({ "title": "after" });
+    let uri = "/api/collections/posts/records";
+    as_admin(&app, &admin, "POST", uri, Some(body)).await;
+    let (_, data) = stream.expect().await;
+    assert_eq!(data["record"]["title"], "after", "{data}");
+    drop((stream, app));
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_subscription_is_refused_while_events_cant_be_read() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let held = Arc::new(std::sync::Mutex::new(None));
+    let mut extensions = slonbase::Extensions::default();
+    {
+        let held = held.clone();
+        extensions.hooks.on_core_loaded(move |core| {
+            let guard = core.realtime.hold_polling().now_or_never();
+            *held.lock().unwrap() = Some(guard.expect("nothing holds the poller"));
+        });
+    }
+    let (app, _admin, _dir) = ready_app_with(&tdb, extensions).await;
+    let stream = Stream::open(&app).await;
+    let body = json!({ "clientId": stream.client_id, "subscriptions": ["posts/*"] });
+    let (status, res) = request(&app, "POST", "/api/realtime", &[], Some(body)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{res}");
+    // (nothing is subscribed to, so nothing can be missed)
+    let id = stream.client_id.clone();
+    assert_eq!(
+        subscribe(&app, None, &id, &[]).await,
+        StatusCode::NO_CONTENT
+    );
+    drop((stream, app));
+    tdb.drop_db().await;
 }
