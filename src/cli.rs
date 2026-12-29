@@ -1453,6 +1453,8 @@ async fn serve(
                     restart.store(true, std::sync::atomic::Ordering::SeqCst);
                 }
             }
+            // (a server that waits to be set up mustn't start while it stops)
+            app.stop_waiting_for_setup();
             // end the realtime streams, so only requests in flight hold up the stop
             if let Ok(core) = app.core() {
                 core.realtime.disconnect_all();

@@ -304,6 +304,20 @@ async fn projects_are_separate_installations() {
         "the second instance loaded the project"
     );
 
+    // restarting it restarts it there too
+    let there = app2.projects().get("blog").unwrap();
+    let (status, res) = request(&app, "POST", "/api/projects/blog/restart", &admin, None).await;
+    assert!(status.is_success(), "{res}");
+    assert!(
+        eventually(async || {
+            app2.projects()
+                .get("blog")
+                .is_some_and(|now| !std::sync::Arc::ptr_eq(&now, &there))
+        })
+        .await,
+        "the second instance restarted the project"
+    );
+
     // deleting needs the name repeated, then stops the project everywhere
     let (status, _) = request(&app, "DELETE", "/api/projects/blog", &admin, None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -2481,4 +2495,94 @@ async fn admin(
 ) -> (StatusCode, serde_json::Value) {
     let auth = format!("Bearer {token}");
     request(app, method, uri, &[("authorization", auth.as_str())], body).await
+}
+
+/// A connection PostgreSQL won't let the installation's role end holds a deletion back only
+/// while it is open, and one that stays is named.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delete_waits_for_a_connection_it_may_not_end() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let main_role = format!("{}_main", tdb.name);
+    admin_exec(
+        &tdb.admin_url,
+        &format!(
+            "CREATE ROLE {main_role} LOGIN PASSWORD 'main-role-password' CREATEDB;
+             ALTER DATABASE {} OWNER TO {main_role};",
+            tdb.name
+        ),
+    )
+    .await;
+    let (scheme, rest) = tdb.url.split_once("://").unwrap();
+    let rest = rest.split_once('@').map(|(_, host)| host).unwrap_or(rest);
+    let main_url = format!("{scheme}://{main_role}:main-role-password@{rest}");
+    let (_dir, config) = temp_config();
+    let app = new_app(&config, Some(main_url));
+    app.bootstrap().await.unwrap();
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/setup/complete",
+        Some(app.setup_token()),
+        Some(json!({ "email": ADMIN_EMAIL, "password": ADMIN_PASSWORD })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, auth) = request(
+        &app,
+        "POST",
+        "/api/collections/_superusers/auth-with-password",
+        &[],
+        Some(json!({ "identity": ADMIN_EMAIL, "password": ADMIN_PASSWORD })),
+    )
+    .await;
+    let bearer = format!("Bearer {}", auth["token"].as_str().unwrap());
+    let admin = [("authorization", bearer.as_str())];
+    let (status, project) = request(
+        &app,
+        "POST",
+        "/api/projects",
+        &admin,
+        Some(json!({
+            "name": "vault", "superuserEmail": PROJECT_EMAIL, "superuserPassword": PROJECT_PASSWORD,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{project}");
+
+    // a superuser's connection to the project's database, which only a superuser may end
+    let database = format!("{}_vault", tdb.name);
+    let (base, query) = tdb
+        .admin_url
+        .split_once('?')
+        .unwrap_or((&tdb.admin_url, ""));
+    let (server, _) = base.rsplit_once('/').unwrap();
+    let (held, connection) = tokio_postgres::connect(
+        &format!("{server}/{database}?{query}"),
+        tokio_postgres::NoTls,
+    )
+    .await
+    .unwrap();
+    tokio::spawn(connection);
+
+    let delete = "/api/projects/vault?confirm=vault";
+    let (status, res) = request(&app, "DELETE", delete, &admin, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let message = res["message"].as_str().unwrap();
+    assert!(message.contains("connected: "), "{message}");
+
+    // one that closes meanwhile doesn't stop it
+    let closing = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        drop(held);
+    });
+    let (status, res) = request(&app, "DELETE", delete, &admin, None).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    closing.await.unwrap();
+    assert!(!database_exists(&tdb, &database).await);
+    let admin_url = tdb.admin_url.clone();
+    admin_exec(&admin_url, &format!("DROP OWNED BY {main_role}")).await;
+    tdb.drop_db().await;
+    admin_exec(&admin_url, &format!("DROP ROLE IF EXISTS {main_role}")).await;
 }

@@ -236,6 +236,41 @@ browser is also signed in to the main installation, it lists the projects too, s
 from one to another. Each dashboard keeps its own session, because each project has its own
 superusers.
 
+## Rebuild a server with projects
+
+A backup holds one installation. The main installation's backup has nothing of its projects, not
+even their list, and each project has backups of its own. To rebuild a server on an empty
+PostgreSQL you need:
+
+- the latest backup of the main installation and of each project (from its backups directory,
+  `<projects.path>/<name>/backups/`, or its S3 bucket), so keep copies away from the server;
+- the list of projects: their names, [host names](#host-names), and which have
+  [a role of their own](#an-own-database-role) or a
+  [database on another server](#databases-on-other-servers) (`GET /api/projects` shows it);
+- the connection URL of each database on another server, with its password and TLS options,
+  which the API doesn't give back;
+- the server's configuration, with the [encryption key](configuration.md#encrypting-the-settings)
+  if the settings are encrypted, and the identity file if backups are encrypted for an offline key;
+- the hooks and migrations directories, the server's and each project's, which backups don't hold;
+- the buckets of those that keep files in S3, as backups don't hold those files.
+
+Then:
+
+1. Install slonbase on the empty database, without the hooks and migrations for now, and set up
+   the first superuser (any one: the backup's superusers replace it).
+2. Upload the main installation's backup on the dashboard's Backups page and restore it. Sign in
+   again with one of its superusers.
+3. Create each project again with its old name (the first superuser you give it is replaced
+   too), and set its host names.
+4. In each project's dashboard (`/p/<name>/_/`), upload its backup and restore it.
+5. Put the hooks and migrations directories back and restart. Put back before, a migration would
+   run on an empty database, which can fail and leave the installation unable to start.
+
+A project whose database is on another server that wasn't lost keeps its records: connect the
+database again. Its files, unless they are in S3, were on the lost server all the same: copy the
+`storage/` folder of its backup into `<projects.path>/<name>/storage/`. Work that was waiting in the job queue, the history of runs and the logs are in
+no backup.
+
 ## Command line
 
 ```sh
@@ -286,7 +321,7 @@ and viewers can't write). A viewer's overview leaves out where a project's datab
 | `PATCH /api/projects/{name}` | Set its host names: `{"hosts": [...]}` |
 | `GET /api/projects/{name}/settings` | A project's settings (passwords and secrets left out) |
 | `PATCH /api/projects/{name}/settings` | Change a project's settings, as its own `PATCH /api/settings` |
-| `POST /api/projects/{name}/restart` | Restart a project on the instance that answers (its hooks are loaded again, its connections opened afresh); with several instances, other instances aren't restarted |
+| `POST /api/projects/{name}/restart` | Restart a project (its hooks are loaded again, its connections opened afresh). The instance that answers restarts it first, and the others follow; one that has just lost its database connection, or runs a version before 2.8.7, isn't restarted |
 | `DELETE /api/projects/{name}?confirm={name}` | Delete a project (`&backup=false` skips the backup); answers `{"backup", "files", "databaseKept"}` |
 
 ```sh

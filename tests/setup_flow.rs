@@ -391,3 +391,72 @@ async fn no_job_runs_between_setup_and_a_migration_that_fails() {
     drop((app, client));
     tdb.drop_db().await;
 }
+
+/// Waits for a server that waits to be set up to have started.
+async fn until_ready(app: &std::sync::Arc<slonbase::app::App>) {
+    for _ in 0..150 {
+        if matches!(app.mode(), Mode::Ready { .. }) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("the server still waits to be set up");
+}
+
+#[tokio::test]
+async fn a_waiting_server_leaves_a_newer_database_alone() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (_dir, path) = temp_config();
+    let waiting = new_app(&path, Some(tdb.url.clone()));
+    waiting.bootstrap().await.unwrap();
+
+    // a newer version migrates the database, then the first superuser appears
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute(
+            r#"INSERT INTO _slonbase.migrations (version, name) VALUES (9999, 'newer');
+               INSERT INTO slonbase."_superusers" (id, email, password, "tokenKey", "emailVisibility",
+                   verified, created, updated)
+               VALUES ('newersuperuser1', 'owner@example.com', 'x', 'y', FALSE, TRUE, now(), now())"#,
+        )
+        .await
+        .unwrap();
+
+    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+    assert!(matches!(waiting.mode(), Mode::Setup(_)));
+    drop(client);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_waiting_server_notices_a_superuser_made_elsewhere() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (_dir1, path1) = temp_config();
+    let first = new_app(&path1, Some(tdb.url.clone()));
+    first.bootstrap().await.unwrap();
+    let (_dir2, path2) = temp_config();
+    let second = new_app(&path2, Some(tdb.url.clone()));
+    second.bootstrap().await.unwrap();
+    assert!(matches!(first.mode(), Mode::Setup(_)));
+
+    // set up through one of them, as `slonbase superuser upsert` would leave the database
+    let (status, body) = call(
+        &second,
+        "POST",
+        "/api/setup/complete",
+        Some(second.setup_token()),
+        Some(json!({ "email": "owner@example.com", "password": "0123456789" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    until_ready(&first).await;
+    let (status, body) = call(&first, "GET", "/api/health", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(body["data"]["setupRequired"], true, "{body}");
+    tdb.drop_db().await;
+}

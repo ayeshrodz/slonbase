@@ -583,7 +583,9 @@ answer formats are in [batch requests](api/records.md#batch-several-writes-at-on
 ### Backups
 
 Backups (`/api/backups`, or the dashboard's Backups page) are zip files containing every
-collection, the settings, and the local files (unless files are in S3). Restoring one replaces
+collection, the settings, and the local files (unless files are in S3). They don't hold queued
+jobs, the history of runs, the request and hook logs, the hooks and migrations directories, or
+anything of [projects](projects.md#rebuild-a-server-with-projects). Restoring one replaces
 all of that in one transaction, on every instance. It also restores the installation's signing
 key and each record's `tokenKey`, so a token issued after the backup stops working only if one
 of them had changed since: a restore is not a way to revoke tokens. Changes you made to
