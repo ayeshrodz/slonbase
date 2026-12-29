@@ -8,7 +8,7 @@
 //! Once `Ready`, the app never returns to `Setup`: a database outage only makes
 //! requests fail with 503 while the pool keeps reconnecting.
 
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -54,6 +54,9 @@ pub struct App {
     setup_token: Arc<str>,
     /// Serializes setup completion requests.
     pub(crate) setup_lock: tokio::sync::Mutex<()>,
+    /// The task that looks for a superuser made while this app waits to be set up.
+    setup_watch: Mutex<Option<tokio::task::AbortHandle>>,
+    this: Weak<App>,
     /// Signalled once the first attempt to start has passed what no retry fixes (the encryption
     /// key), so that "listening" isn't logged for a server that exits with that error.
     started_ok: tokio::sync::watch::Sender<bool>,
@@ -77,6 +80,8 @@ pub struct App {
 const UNREACHABLE_AFTER: u32 = 5;
 /// After that, how many attempts pass between two error reports.
 const REPORT_EVERY: u32 = 20;
+/// How often a server that waits to be set up looks for a superuser.
+const SUPERUSER_LOOK_EVERY: Duration = Duration::from_secs(3);
 
 /// Clears the service's "database not ready" line once the database answered (it was
 /// only set after `UNREACHABLE_AFTER` failures).
@@ -218,6 +223,8 @@ impl App {
             config: Mutex::new(config),
             setup_token: token.into(),
             setup_lock: tokio::sync::Mutex::new(()),
+            setup_watch: Mutex::new(None),
+            this: app.clone(),
             started_ok: tokio::sync::watch::channel(false).0,
             hooks: Arc::new(extensions.hooks),
             routes: extensions.routes,
@@ -334,6 +341,9 @@ impl App {
     /// Ends the start [`App::spawn_bootstrap`] began, if it is still running: the project was
     /// stopped or replaced (a start that retries would otherwise go on for good).
     pub(crate) fn stop_bootstrap(&self) {
+        if let Some(watch) = self.setup_watch.lock().expect("setup watch lock").take() {
+            watch.abort();
+        }
         if let Some(task) = self
             .bootstrap_task
             .lock()
@@ -425,7 +435,8 @@ impl App {
                 }
                 Ok(None) => {
                     clear_waiting_status(self.project.is_none(), failures);
-                    self.enter_setup(Some(pool));
+                    self.enter_setup(Some(pool.clone()));
+                    self.watch_for_superuser(pool, url);
                     return Ok(());
                 }
                 // a missing or wrong encryption key won't fix itself
@@ -526,6 +537,55 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    /// Starts the app once there is a superuser that setup didn't make here: one made by
+    /// `slonbase superuser`, or by the setup of another instance.
+    fn watch_for_superuser(&self, pool: Pool, url: String) {
+        let app = self.this.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(SUPERUSER_LOOK_EVERY).await;
+                // (held only while it looks: a waiting app can be dropped)
+                let Some(app) = app.upgrade() else {
+                    return;
+                };
+                if app.start_if_set_up(&pool, &url).await {
+                    return;
+                }
+            }
+        });
+        *self.setup_watch.lock().expect("setup watch lock") = Some(task.abort_handle());
+    }
+
+    /// Whether the app no longer waits to be set up, after starting it if it can be.
+    async fn start_if_set_up(&self, pool: &Pool, url: &str) -> bool {
+        // not while a setup request is being answered here
+        let guard = self.setup_lock.lock().await;
+        if !matches!(self.mode(), Mode::Setup(_)) {
+            return true;
+        }
+        if !matches!(superusers::count(pool).await, Ok(count) if count > 0) {
+            return false;
+        }
+        let config = self.config().effective;
+        let main = self.project.is_none();
+        let core = match Core::start_with(pool.clone(), url, &config, self.hooks.clone(), main)
+            .await
+        {
+            Ok(core) => core,
+            Err(error) => {
+                tracing::warn!(error = %format!("{error:#}"), "set up elsewhere, but not ready");
+                return false;
+            }
+        };
+        self.set_mode(Mode::Starting {
+            status: "starting".into(),
+        });
+        drop(guard);
+        self.migrate_and_ready(core).await;
+        tracing::info!("set up elsewhere: ready");
+        true
     }
 
     fn enter_setup(&self, pool: Option<Pool>) {

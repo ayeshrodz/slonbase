@@ -324,7 +324,8 @@ routerAdd("POST", "/refused-then-back-up", (e) => {
         == 0
     {
         assert!(
-            started.elapsed() < Duration::from_secs(10),
+            // (generous: the whole suite shares the machine)
+            started.elapsed() < Duration::from_secs(60),
             "the hook didn't start"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;

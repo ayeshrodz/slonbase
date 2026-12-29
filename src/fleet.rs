@@ -341,8 +341,8 @@ pub(crate) async fn update_settings(
     Ok(Json(saved.public_json()))
 }
 
-/// `POST /api/projects/{name}/restart`: restarts a project on this instance (its hooks are
-/// loaded again, its connections opened afresh).
+/// `POST /api/projects/{name}/restart`: restarts a project (its hooks are loaded again, its
+/// connections opened afresh), here before the answer and then on the other instances.
 pub(crate) async fn restart(
     State(app): State<Arc<App>>,
     auth: RequestAuth,
@@ -354,6 +354,10 @@ pub(crate) async fn restart(
     }
     app.projects
         .restart(&name)
+        .await
+        .map_err(ApiError::internal)?;
+    app.projects
+        .restart_elsewhere(&name)
         .await
         .map_err(ApiError::internal)?;
     Ok(axum::http::StatusCode::NO_CONTENT)

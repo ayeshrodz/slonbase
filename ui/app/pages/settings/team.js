@@ -330,6 +330,8 @@ export function Team() {
 export function AppUsers() {
   const collections = useStore(app, (st) => st.collections).filter((c) => c.type === "auth" && c.name !== "_superusers");
   const [counts, setCounts] = useState({});
+  // counted by name, so a collection renamed elsewhere is counted again
+  const names = collections.map((c) => c.name).join();
   useEffect(() => {
     for (const c of collections) {
       api
@@ -337,8 +339,8 @@ export function AppUsers() {
         .then((r) => setCounts((x) => ({ ...x, [c.name]: r.totalItems })))
         .catch(() => {});
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- counted again only when collections come or go (the list is new on every render)
-  }, [collections.length]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- counted again only when the names change (the list is new on every render)
+  }, [names]);
   const redirect = (branding.get().appURL || location.origin + BASE).replace(/\/$/, "") + "/api/oauth2-redirect";
   return html`<div class="stack loose">
     <${Card} title="Your application's users" subtitle="The auth collections it signs people in with, and how" icon="users" actions=${html`<a class="btn sm" href="#/data?new=auth"><${Icon} name="plus" size=${15} /><span>New auth collection</span></a>`}>

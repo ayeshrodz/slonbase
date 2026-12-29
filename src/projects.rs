@@ -34,6 +34,9 @@ use crate::superusers::FieldErrors;
 pub const PATH_PREFIX: &str = "/p/";
 /// The notification channel announcing changes to the list of projects.
 pub const CHANNEL: &str = "slonbase_projects";
+/// How the notice that an instance restarted a project starts; the other notices are the
+/// project's name, which can't hold a colon.
+const RESTART_NOTICE: &str = "restart:";
 const MAX_NAME_LENGTH: usize = 32;
 /// How often the list of projects is read again, whatever notices arrived.
 const RELOAD_EVERY: Duration = Duration::from_secs(10);
@@ -99,6 +102,8 @@ pub struct Projects {
     /// One restart at a time. Apart from `lock`: a restart waits for its app, which for a
     /// database that can't be reached takes the whole wait.
     restarting: tokio::sync::Mutex<()>,
+    /// Tells this instance's notices on [`CHANNEL`] from the others'.
+    instance: String,
     /// The app that restart is starting, with its project's name: not in the list yet, and
     /// stopped with its project all the same.
     pending: std::sync::Mutex<Option<(String, Arc<App>)>>,
@@ -280,6 +285,73 @@ fn shut_down(app: &App, status: &str) {
     });
 }
 
+/// Restarts the project another instance says it restarted.
+fn restart_as_told(root: &Weak<App>, notice: &str) {
+    let Some((instance, name)) = notice
+        .strip_prefix(RESTART_NOTICE)
+        .and_then(|rest| rest.split_once(':'))
+    else {
+        return;
+    };
+    let Some(app) = root.upgrade() else { return };
+    if instance == app.projects.instance {
+        return;
+    }
+    let name = name.to_string();
+    // in a task of its own: a slow start mustn't hold up the next notice
+    tokio::spawn(async move {
+        if let Err(err) = app.projects.restart(&name).await {
+            tracing::error!(project = %name, error = %format!("{err:#}"), "failed to restart a project");
+        }
+    });
+}
+
+/// How long a deletion waits for a connection that PostgreSQL won't let slonbase end.
+const DROP_WAIT: Duration = Duration::from_secs(5);
+
+/// Drops a project's database, ending the connections to it. One that this role may not end (a
+/// superuser's, or a worker of the server) is usually gone a moment later.
+async fn drop_database(
+    client: &tokio_postgres::Client,
+    database: &str,
+) -> Result<(), tokio_postgres::Error> {
+    let statement = format!(
+        "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+        quote_ident(database)
+    );
+    let started = std::time::Instant::now();
+    loop {
+        match client.batch_execute(&statement).await {
+            Err(err) if may_not_end(&err) && started.elapsed() < DROP_WAIT => {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            done => return done,
+        }
+    }
+}
+
+fn may_not_end(err: &tokio_postgres::Error) -> bool {
+    err.code() == Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+}
+
+/// Who is connected to the database, to say with why it couldn't be dropped.
+async fn connected_to(client: &tokio_postgres::Client, database: &str) -> String {
+    let rows = client
+        .query(
+            "SELECT DISTINCT coalesce(usename, backend_type, 'a server process')::text
+             FROM pg_stat_activity WHERE datname = $1 ORDER BY 1",
+            &[&database],
+        )
+        .await
+        .unwrap_or_default();
+    let names: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
+    if names.is_empty() {
+        String::new()
+    } else {
+        format!("; connected: {}", names.join(", "))
+    }
+}
+
 /// A row of `_slonbase.projects`.
 #[derive(Clone)]
 struct Row {
@@ -337,6 +409,7 @@ impl Projects {
             active: AtomicBool::new(false),
             lock: tokio::sync::Mutex::new(()),
             restarting: tokio::sync::Mutex::new(()),
+            instance: crate::ids::random_id(15),
             pending: std::sync::Mutex::new(None),
             stopping: AtomicBool::new(false),
             restart_wait_ms: std::sync::atomic::AtomicU64::new(RESTART_WAIT_MS),
@@ -412,7 +485,10 @@ impl Projects {
                 // can fail
                 loop {
                     tokio::select! {
-                        notice = notifications.recv() => if notice.is_none() { break },
+                        notice = notifications.recv() => match notice {
+                            Some(notice) => restart_as_told(&root, notice.payload()),
+                            None => break,
+                        },
                         () = tokio::time::sleep(RELOAD_EVERY) => {}
                     }
                     let Some(app) = root.upgrade() else { return };
@@ -423,6 +499,26 @@ impl Projects {
                 tracing::warn!("projects listener disconnected, reconnecting");
             }
         });
+    }
+
+    /// Tells the other instances to restart the project too. An instance from before this
+    /// only reads the list again, and one that isn't listening right now misses it.
+    pub(crate) async fn restart_elsewhere(&self, name: &str) -> anyhow::Result<()> {
+        let root = self
+            .root
+            .upgrade()
+            .ok_or_else(|| anyhow::anyhow!("stopped"))?;
+        let core = root.core().map_err(|e| anyhow::anyhow!(e.message))?;
+        let client = core
+            .db()
+            .get()
+            .await
+            .map_err(crate::db::describe_pool_error)?;
+        let notice = format!("{RESTART_NOTICE}{}:{name}", self.instance);
+        client
+            .execute("SELECT pg_notify($1, $2)", &[&CHANNEL, &notice])
+            .await?;
+        Ok(())
     }
 
     /// Starts the projects added and stops those removed since the last load.
@@ -1031,13 +1127,13 @@ impl Projects {
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
-            let dropped = client
-                .batch_execute(&format!(
-                    "DROP DATABASE IF EXISTS {} WITH (FORCE)",
-                    quote_ident(&database)
-                ))
-                .await;
+            let dropped = drop_database(&client, &database).await;
             if let Err(err) = dropped {
+                let connected = if may_not_end(&err) {
+                    connected_to(&client, &database).await
+                } else {
+                    String::new()
+                };
                 // the project is served again, and the deletion can be repeated
                 client
                     .execute("DELETE FROM _slonbase.params WHERE key = $1", &[&mark])
@@ -1059,6 +1155,7 @@ impl Projects {
                 let reason = err
                     .as_db_error()
                     .map_or_else(|| err.to_string(), |db| db.message().to_string());
+                let reason = reason + &connected;
                 tracing::warn!(project = %name, %database, %reason, "failed to drop a project's database");
                 return Err(ApiError::bad_request(format!(
                     "The project wasn't deleted: its database couldn't be dropped ({reason}). \
