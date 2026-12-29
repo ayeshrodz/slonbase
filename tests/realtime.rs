@@ -3858,8 +3858,14 @@ async fn a_subscription_is_refused_while_events_cant_be_read() {
     let (app, _admin, _dir) = ready_app_with(&tdb, extensions).await;
     let stream = Stream::open(&app).await;
     let body = json!({ "clientId": stream.client_id, "subscriptions": ["posts/*"] });
-    let (status, res) = request(&app, "POST", "/api/realtime", &[], Some(body)).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{res}");
+    let send = || request(&app, "POST", "/api/realtime", &[], Some(body.clone()));
+    let started = std::time::Instant::now();
+    // (two at once: one waits its turn, and its wait counts from when it came)
+    for (status, res) in <[_; 2]>::from(tokio::join!(send(), send())) {
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{res}");
+    }
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(5), "refused after {took:?}");
     // (nothing is subscribed to, so nothing can be missed)
     let id = stream.client_id.clone();
     assert_eq!(

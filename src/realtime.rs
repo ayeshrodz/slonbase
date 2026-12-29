@@ -1467,6 +1467,8 @@ async fn subscribe_here(
     body: serde_json::Map<String, Value>,
 ) -> Result<Response, ApiError> {
     let core = core.clone();
+    // (from here, so that what the request waits for before counts too: a hook, or its turn)
+    let read_by = tokio::time::Instant::now() + FIRST_READ_WAIT;
     let client_id = body
         .get("clientId")
         .and_then(Value::as_str)
@@ -1526,7 +1528,7 @@ async fn subscribe_here(
                 // (what commits before the first read is never looked for, so a subscription
                 // that came earlier would miss it)
                 if !topics.is_empty() {
-                    events_being_read(&e.core).await?;
+                    events_being_read(&e.core, read_by).await?;
                 }
                 let _change = SubscriptionChange::start(&e.core, &client_id, &client, &topics);
                 // (taken before the topics are set: what commits from here on is sent)
@@ -1598,10 +1600,10 @@ impl Drop for SubscriptionChange {
     }
 }
 
-/// Waits for the poller's first read, or refuses so that the client tries again.
-async fn events_being_read(core: &Core) -> Result<(), ApiError> {
+/// Waits until `deadline` for the poller's first read, or refuses so that the client tries again.
+async fn events_being_read(core: &Core, deadline: tokio::time::Instant) -> Result<(), ApiError> {
     let mut reading = core.realtime.reading.subscribe();
-    let read = tokio::time::timeout(FIRST_READ_WAIT, reading.wait_for(|read| *read)).await;
+    let read = tokio::time::timeout_at(deadline, reading.wait_for(|read| *read)).await;
     match read {
         Ok(Ok(_)) => Ok(()),
         _ => Err(ApiError::new(
@@ -2586,7 +2588,7 @@ async fn render(
 // ---------------------------------------------------------------------------
 // the listener
 
-/// How long a subscription waits for the poller's first read: less than an instance waits for
+/// How long after it came a subscription may wait for the poller's first read: less than an instance waits for
 /// a request it forwarded, so that the refusal reaches the client.
 const FIRST_READ_WAIT: Duration = Duration::from_secs(3);
 const _: () = assert!(FIRST_READ_WAIT.as_secs() < FORWARD_TIMEOUT.as_secs());
