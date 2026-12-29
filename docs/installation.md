@@ -272,7 +272,7 @@ Open the printed link (the token in it is required) to create the first superuse
 two volumes: `pgdata` (the database) and `slonbase_data` (`/data`: files, backups, hooks and the
 config file).
 
-`SLONBASE_VERSION` in `.env` pins a release (`2.8.6`); the default is `latest`. When the image
+`SLONBASE_VERSION` in `.env` pins a release (`2.8.7`); the default is `latest`. When the image
 can't be pulled, or with `docker compose up --build`, Compose builds it from a checkout of the
 repository (run it there).
 
@@ -285,7 +285,7 @@ and has a health check (`slonbase health`).
 ```sh
 docker run -d --name slonbase -p 8090:8090 -v slonbase_data:/data \
   -e SLONBASE_DATABASE_URL='postgres://user:pass@db.example.com:5432/app?sslmode=require' \
-  ghcr.io/ayeshrodz/slonbase:2.8.6
+  ghcr.io/ayeshrodz/slonbase:2.8.7
 docker logs slonbase 2>&1 | grep "setup?token"
 ```
 
@@ -295,8 +295,8 @@ Without `SLONBASE_DATABASE_URL` the setup wizard asks for the connection and sav
 ## Plain binary
 
 ```sh
-curl -LO https://github.com/ayeshrodz/slonbase/releases/download/v2.8.6/slonbase-2.8.6-linux-amd64.tar.gz
-tar xzf slonbase-2.8.6-linux-amd64.tar.gz
+curl -LO https://github.com/ayeshrodz/slonbase/releases/download/v2.8.7/slonbase-2.8.7-linux-amd64.tar.gz
+tar xzf slonbase-2.8.7-linux-amd64.tar.gz
 ./slonbase serve      # starts in setup mode and prints the setup link
 ```
 
@@ -318,10 +318,10 @@ brew install postgresql@16 && brew services start postgresql@16
 "$(brew --prefix postgresql@16)/bin/createdb" slonbase   # an empty database, owned by you
 ```
 
-Then download, check and start slonbase (`V` is the version, such as `2.8.6`):
+Then download, check and start slonbase (`V` is the version, such as `2.8.7`):
 
 ```sh
-V=2.8.6
+V=2.8.7
 curl -fsSLO https://github.com/ayeshrodz/slonbase/releases/download/v$V/slonbase-$V-macos-arm64.tar.gz
 curl -fsSLO https://github.com/ayeshrodz/slonbase/releases/download/v$V/SHA256SUMS
 grep "macos-arm64.tar.gz" SHA256SUMS | shasum -a 256 -c     # must say: OK
@@ -399,10 +399,10 @@ CREATE DATABASE slonbase OWNER slonbase;
 
 (With the `credcheck` extension, see the note on hashed passwords in the Linux step 2 above.)
 
-Then, in PowerShell, download, check and start slonbase (`$v` is the version, such as `2.8.6`):
+Then, in PowerShell, download, check and start slonbase (`$v` is the version, such as `2.8.7`):
 
 ```powershell
-$v = "2.8.6"
+$v = "2.8.7"
 $base = "https://github.com/ayeshrodz/slonbase/releases/download/v$v"
 Invoke-WebRequest "$base/slonbase-$v-windows-amd64.zip" -OutFile slonbase.zip
 Invoke-WebRequest "$base/SHA256SUMS" -OutFile SHA256SUMS
@@ -676,8 +676,8 @@ spare server, say) rather than on the one people depend on, and back up first as
   [macOS](#macos) and [Windows](#windows) archives too (see the candidate's assets).
 
 Afterwards, `sudo apt upgrade` or `sudo dnf upgrade` moves an installation from the repositories
-on to the release when it comes out (the package's version, `2.8.6~rc.1`, sorts before
-`2.8.6`), and to a later candidate only if you install it the same way. Going back to the
+on to the release when it comes out (the package's version, `2.8.7~rc.1`, sorts before
+`2.8.7`), and to a later candidate only if you install it the same way. Going back to the
 previous release is the same as after any upgrade: restore the backup.
 
 ## Uninstalling
