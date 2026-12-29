@@ -678,6 +678,12 @@ impl Hooks {
         self.on_ready.push(Arc::new(move |core| Box::pin(f(core))));
     }
 
+    /// Runs `f` as soon as there is a core, before anything of it has run (tests).
+    #[doc(hidden)]
+    pub fn on_core_loaded(&mut self, f: impl Fn(&Arc<Core>) + Send + Sync + 'static) {
+        self.on_load.push(Arc::new(f));
+    }
+
     pub(crate) fn loaded_core(&self, core: &Arc<Core>) {
         for f in &self.on_load {
             f(core);

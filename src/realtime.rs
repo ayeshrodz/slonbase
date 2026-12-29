@@ -474,6 +474,8 @@ pub struct Hub {
     delivery_gate: Arc<tokio::sync::Mutex<()>>,
     /// Held to keep new events from being looked for (tests, see [`Hub::hold_polling`]).
     poll_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Set once the poller has made its first read: events are counted from there on.
+    reading: tokio::sync::watch::Sender<bool>,
     /// [`DELIVERY_RETRY_FOR`], in milliseconds (shortened by tests).
     retry_for_ms: std::sync::atomic::AtomicU64,
     /// [`CLIENT_CHECK_LIMIT`], in milliseconds (shortened by tests).
@@ -531,6 +533,7 @@ impl Default for Hub {
             announced: Default::default(),
             delivery_gate: Default::default(),
             poll_gate: Default::default(),
+            reading: Default::default(),
             retry_for_ms: std::sync::atomic::AtomicU64::new(DELIVERY_RETRY_FOR.as_millis() as u64),
             check_limit_ms: std::sync::atomic::AtomicU64::new(CLIENT_CHECK_LIMIT.as_millis() as u64),
             subscribe_gate: Default::default(),
@@ -1464,6 +1467,8 @@ async fn subscribe_here(
     body: serde_json::Map<String, Value>,
 ) -> Result<Response, ApiError> {
     let core = core.clone();
+    // (from here, so that what the request waits for before counts too: a hook, or its turn)
+    let read_by = tokio::time::Instant::now() + FIRST_READ_WAIT;
     let client_id = body
         .get("clientId")
         .and_then(Value::as_str)
@@ -1520,6 +1525,11 @@ async fn subscribe_here(
                 // must find them: the client is indexed under them first, and an event that looks
                 // at it meanwhile waits for them to be set (see `Client::settled`).
                 let _turn = client.subscribing.lock().await;
+                // (what commits before the first read is never looked for, so a subscription
+                // that came earlier would miss it)
+                if !topics.is_empty() {
+                    events_being_read(&e.core, read_by).await?;
+                }
                 let _change = SubscriptionChange::start(&e.core, &client_id, &client, &topics);
                 // (taken before the topics are set: what commits from here on is sent)
                 let now = match topics.is_empty() {
@@ -1587,6 +1597,19 @@ impl Drop for SubscriptionChange {
         self.client
             .pending
             .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Waits until `deadline` for the poller's first read, or refuses so that the client tries again.
+async fn events_being_read(core: &Core, deadline: tokio::time::Instant) -> Result<(), ApiError> {
+    let mut reading = core.realtime.reading.subscribe();
+    let read = tokio::time::timeout_at(deadline, reading.wait_for(|read| *read)).await;
+    match read {
+        Ok(Ok(_)) => Ok(()),
+        _ => Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Events can't be read yet. Try again.",
+        )),
     }
 }
 
@@ -2565,6 +2588,10 @@ async fn render(
 // ---------------------------------------------------------------------------
 // the listener
 
+/// How long after it came a subscription may wait for the poller's first read: less than an instance waits for
+/// a request it forwarded, so that the refusal reaches the client.
+const FIRST_READ_WAIT: Duration = Duration::from_secs(3);
+const _: () = assert!(FIRST_READ_WAIT.as_secs() < FORWARD_TIMEOUT.as_secs());
 /// Events read per query by the delivery task.
 const EVENT_BATCH: usize = 500;
 /// Events whose subscribers are checked and rendered at once (each takes a pooled connection
@@ -2839,6 +2866,7 @@ fn spawn_poller(core: Weak<Core>, delivery: mpsc::Sender<(Arc<str>, i64)>) {
                     }
                     read_at = tokio::time::Instant::now();
                     since = Some(read.snapshot);
+                    core.realtime.reading.send_replace(true);
                     if read.ids.is_empty() {
                         every = (every * 2).min(POLL_IDLE);
                     } else {

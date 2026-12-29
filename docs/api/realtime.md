@@ -189,7 +189,8 @@ data: {"action":"update","record":{"id":"post00000000001","title":"Hello, slonba
 | `clientId` | string | From the `PB_CONNECT` event. |
 | `subscriptions` | array | The topics, such as `posts/*` or `posts/{id}`. It replaces the earlier list. |
 
-Send the `Authorization` header here: it decides what the stream receives. Answers `204`.
+Send the `Authorization` header here: it decides what the stream receives. Answers `204`, or `503`
+right after a start while the server can't read events yet: send it again.
 
 ## How delivery works
 
