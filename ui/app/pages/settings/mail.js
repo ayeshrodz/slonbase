@@ -68,6 +68,7 @@ function usePreview(request) {
       live = false;
       clearTimeout(t);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- key stands for the request
   }, [key]);
   return preview;
 }

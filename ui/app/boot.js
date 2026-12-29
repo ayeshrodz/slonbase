@@ -4,7 +4,7 @@
   var theme = "system";
   try {
     theme = localStorage.getItem("slonbase.theme") || "system";
-  } catch (e) {}
+  } catch {}
   var root = document.documentElement;
   var dark = theme === "dark" || (theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
   root.dataset.theme = dark ? "dark" : "light";

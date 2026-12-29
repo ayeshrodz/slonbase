@@ -421,6 +421,41 @@ export async function flows({ browser, base, api, email, password, viewport, fai
     expect(kept === "12345678", "sign-in given up: a late refusal of the provider replaced the code being entered");
   });
 
+  await call("POST", "/api/collections", { name: "shortcuts", fields: [{ name: "title", type: "text" }] });
+  await open("shortcut keys act on what is shown now", async (page) => {
+    await signIn(page);
+    await visit(page, "/data/shortcuts/settings");
+    await page.getByLabel("Name").fill("shortcut_keys");
+    // (pressed as soon as the other tab is drawn, before a frame has passed)
+    await page.evaluate(
+      () =>
+        new Promise((done) => {
+          const tab = [...document.querySelectorAll('[role="tab"]')].find((t) => t.textContent.includes("API rules"));
+          new MutationObserver((_, observer) => {
+            if (tab.getAttribute("aria-selected") !== "true") return;
+            observer.disconnect();
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, cancelable: true }));
+            done();
+          }).observe(tab, { attributes: true });
+          tab.click();
+        }),
+    );
+    await page.waitForFunction(() => location.hash.startsWith("#/data/shortcut_keys"));
+    expect(page.url().endsWith("/data/shortcut_keys/rules"), `shortcut keys: Ctrl+S after a change of tab leads to ${page.url().split("#")[1]}`);
+    // F fits the diagram as the button does, also once the legend (which takes room) is hidden
+    await visit(page, "/diagram");
+    const camera = async (act) => {
+      await act();
+      await page.waitForTimeout(1000); // the camera moves there
+      return page.locator(".dg-world").getAttribute("transform");
+    };
+    await page.locator(".dg-nodes > g").first().waitFor();
+    await camera(() => page.getByRole("button", { name: "Hide the legend" }).click());
+    const byKey = await camera(() => page.keyboard.press("f"));
+    const byButton = await camera(() => page.getByRole("button", { name: "Fit to view" }).click());
+    expect(byKey === byButton, `shortcut keys: F fits the diagram to "${byKey}", its button to "${byButton}"`);
+  });
+
   const mail = await mailbox();
   const { smtp, security } = await call("GET", "/api/settings");
   await call("PATCH", "/api/settings", { smtp: { ...smtp, enabled: true, host: "127.0.0.1", port: mail.port, tls: false }, security: { ...security, authEmailInterval: 5 } });

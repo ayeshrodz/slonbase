@@ -41,7 +41,7 @@ const lastMinute = (item) => (item.traffic ? item.traffic.perMinute[59] : 0);
 function load(key, fallback) {
   try {
     return localStorage.getItem(key) || fallback;
-  } catch (_) {
+  } catch {
     return fallback;
   }
 }
@@ -258,7 +258,7 @@ export function CommandCenter({ onCreate, onDelete, onHosts, version }) {
           setView(v);
           try {
             localStorage.setItem(VIEW_KEY, v);
-          } catch (_) {}
+          } catch {}
         }}
         options=${[
           { value: "cards", label: "Cards" },

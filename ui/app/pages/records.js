@@ -48,7 +48,7 @@ function useRowWindow(ref, count, shown) {
       el.removeEventListener("scroll", later);
       window.removeEventListener("resize", later);
     };
-  }, [count, shown]);
+  }, [count, shown, ref]);
   return count <= WINDOW_FROM ? { start: 0, end: count, rowHeight: height.current } : { start: range[0], end: Math.min(range[1], count), rowHeight: height.current };
 }
 
@@ -59,7 +59,7 @@ function hiddenKey(c) {
 function loadHidden(c) {
   try {
     return JSON.parse(localStorage.getItem(hiddenKey(c)) || "null");
-  } catch (_) {
+  } catch {
     return null;
   }
 }
@@ -174,6 +174,7 @@ export function Records({ collection: c, recordId }) {
         .catch(() => {})
         .finally(() => setTimeout(go, 100));
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when a record is opened or closed
   }, [!!recordId]);
 
   useEffect(() => {
@@ -202,6 +203,7 @@ export function Records({ collection: c, recordId }) {
       alive = false;
       controller.abort();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- listUrl and the fields change only with these
   }, [c.id, c.updated, page, perPage, sort, filter, tick]);
 
   // only records that are seen stay selected, so that nothing else is deleted with them
@@ -236,14 +238,14 @@ export function Records({ collection: c, recordId }) {
       clearTimeout(timer);
       stop();
     };
-  }, [c.name, live]);
+  }, [c.name, live, isView]);
 
   const toggleHidden = (name) => {
     const next = hidden.includes(name) ? hidden.filter((n) => n !== name) : [...hidden, name];
     setHidden(next);
     try {
       localStorage.setItem(hiddenKey(c), JSON.stringify(next));
-    } catch (_) {}
+    } catch {}
   };
 
   const sortBy = (name) => {

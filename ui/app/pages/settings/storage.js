@@ -71,6 +71,7 @@ function Where({ refreshKey }) {
   };
   useEffect(() => {
     load(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- load is new on every render
   }, [refreshKey]);
   // the figures follow uploads and deletions made meanwhile (the server measures again a couple
   // of seconds after a change): ask again every few seconds while the page is open and visible
@@ -84,6 +85,7 @@ function Where({ refreshKey }) {
       clearInterval(timer);
       clearTimeout(retry.current);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one timer while the page is open
   }, []);
   const copy = (text) => navigator.clipboard.writeText(text).then(() => toast("Copied."), toast.error);
   const clearThumbs = async () => {

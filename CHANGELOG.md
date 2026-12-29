@@ -44,6 +44,8 @@ database.
   has recovered from a crash or is another one, so that clients reconnect and load their data again.
   (Noticing a crash recovery needs `pg_stat_wal`, which any role can read unless that was taken
   away.)
+- **Dashboard shortcut keys:** Ctrl/⌘ S after renaming a collection and changing tab led to the
+  tab you had left, and F on the diagram left room for a legend that was hidden.
 
 ## [2.8.5] - 2026-12-28
 

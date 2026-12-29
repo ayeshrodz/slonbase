@@ -100,6 +100,15 @@ jobs:
       # beyond .github/structure-baseline, and nothing left in it that is no longer needed
       - run: python3 scripts/test-check-structure.py
       - run: python3 scripts/check-structure.py
+      # the JavaScript of the dashboard and of the hooks runtime: no undefined or new unused names,
+      # and hooks list what they depend on (ui/test/eslint.config.js)
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/test/package-lock.json
+      - run: npm ci && npm run lint
+        working-directory: ui/test
       - run: cargo clippy --all-targets --locked -- -D warnings
         if: needs.plan.outputs.code == 'true'
       # the documentation site builds, and its links between pages and headings all resolve

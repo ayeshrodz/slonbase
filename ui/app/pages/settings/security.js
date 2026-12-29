@@ -32,6 +32,7 @@ function RuleTester({ dirty }) {
   };
   useEffect(() => {
     run();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, with the example filled in
   }, []);
   return html`<div class="stack tight rule-tester">
     <div class="row wrap top">

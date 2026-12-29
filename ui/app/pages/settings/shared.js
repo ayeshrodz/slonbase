@@ -73,6 +73,7 @@ export function useSettings() {
   const accent = draft?.meta.accentColor;
   useEffect(() => {
     if (draft) applyAccent(accent);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the draft's accent is all that is read, and saved arrives with the draft
   }, [saved, accent]);
   // the settings as the server has them now, after they were stored here; the draft keeps what
   // it changes from `base`

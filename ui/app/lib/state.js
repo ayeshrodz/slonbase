@@ -67,7 +67,7 @@ export function applyTheme(theme) {
 export function setTheme(theme) {
   try {
     localStorage.setItem(THEME_KEY, theme);
-  } catch (_) {}
+  } catch {}
   app.set({ theme });
   applyTheme(theme);
 }
@@ -76,7 +76,7 @@ export function initTheme() {
   let theme = "system";
   try {
     theme = localStorage.getItem(THEME_KEY) || "system";
-  } catch (_) {}
+  } catch {}
   app.set({ theme });
   applyTheme(theme);
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => applyTheme(app.get().theme));

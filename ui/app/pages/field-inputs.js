@@ -38,7 +38,7 @@ function JsonInput({ value, onChange, onInvalid, invalid }) {
         if (t.trim()) {
           try {
             parsed = parse(t);
-          } catch (_) {
+          } catch {
             broken = true;
           }
         }
@@ -120,6 +120,7 @@ export function FileInput({ field, record, state, onChange }) {
   const previewOf = (file) => previews.urls[previews.files.indexOf(file)] || "";
   useEffect(() => {
     if (field.protected && existing.length) getFileToken().then(setToken).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one token for each record shown
   }, [record]);
   const keep = existing.filter((n) => !removed.includes(n));
   const room = (field.maxSelect || 1) - keep.length - added.length;
@@ -216,6 +217,7 @@ function RelationPicker({ field, value, onClose, onPick }) {
     return () => {
       current = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the list of collections is replaced on every reload, which must not search again
   }, [q, attempt]);
   const toggle = (id) => {
     if (!multi) {

@@ -42,7 +42,7 @@ function clip(text, width, font = FONT) {
 function loadSaved() {
   try {
     return JSON.parse(localStorage.getItem(STORE_KEY)) || {};
-  } catch (_) {
+  } catch {
     return {};
   }
 }
@@ -50,7 +50,7 @@ function loadSaved() {
 function save(state) {
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify(state));
-  } catch (_) {}
+  } catch {}
 }
 
 // fields in a single-column unique index
@@ -525,7 +525,9 @@ export function Diagram() {
   const [fontsReady, setFontsReady] = useState(!document.fonts || document.fonts.status === "loaded");
   useEffect(() => {
     if (!fontsReady && document.fonts) document.fonts.ready.then(() => setFontsReady(true));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on mount
   }, []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- fontsReady: card widths are measured again with the font
   const graph = useMemo(() => buildGraph(collections, { showSystem, detail }), [collections, showSystem, detail, fontsReady]);
   const nodeMap = useMemo(() => new Map(graph.nodes.map((n) => [n.id, n])), [graph]);
 
@@ -576,6 +578,7 @@ export function Diagram() {
     return () => {
       live = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- counted again only when collections come or go
   }, [collections.length, showSystem]);
 
   // ---------------------------------------------------------------- the camera
@@ -633,6 +636,7 @@ export function Diagram() {
       fitView(graph.nodes, false);
       setTimeout(() => setEntered(true), 900);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- fits once, when there is something to fit
   }, [graph.nodes.length, size.w]);
 
   // wheel: scroll pans, Ctrl/⌘ (or a pinch) zooms at the cursor
@@ -651,6 +655,7 @@ export function Diagram() {
     };
     el.addEventListener("wheel", fn, { passive: false });
     return () => el.removeEventListener("wheel", fn);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- zoomAt reads the size and the view, both current here
   }, [size]);
 
   // keys
@@ -672,7 +677,8 @@ export function Diagram() {
     };
     window.addEventListener("keydown", fn);
     return () => window.removeEventListener("keydown", fn);
-  }, [graph, placed, size, selected]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- fitView and zoomAt are new on every render; what they read is listed
+  }, [graph, placed, size, selected, legend]);
 
   // ---------------------------------------------------------------- dragging and panning
 

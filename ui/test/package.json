@@ -1,12 +1,20 @@
 {
   "name": "slonbase-ui-check",
   "private": true,
-  "description": "Accessibility and screenshot checks of the dashboard (see README.md)",
+  "description": "Accessibility, screenshot and lint checks of the dashboard (see README.md)",
   "type": "module",
+  "scripts": {
+    "lint": "node lint.mjs"
+  },
   "dependencies": {
     "axe-core": "4.10.3",
     "pixelmatch": "6.0.0",
     "playwright": "1.56.1",
     "pngjs": "7.0.0"
+  },
+  "devDependencies": {
+    "eslint": "10.17.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "globals": "17.15.1"
   }
 }

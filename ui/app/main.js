@@ -43,7 +43,7 @@ const COLLAPSED_KEY = "slonbase.sidebar.collapsed";
 function storedCollapsed() {
   try {
     return localStorage.getItem(COLLAPSED_KEY) === "1";
-  } catch (_) {
+  } catch {
     return false;
   }
 }
@@ -174,6 +174,7 @@ function Palette({ onClose }) {
     const fn = (e) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", fn);
     return () => window.removeEventListener("keydown", fn);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one listener while the palette is open: any render's onClose closes it
   }, []);
   const theme = useStore(app, (s) => s.theme);
   const projects = useStore(app, (s) => s.projects) || [];
@@ -316,7 +317,7 @@ function StatusBar() {
 
 function Shell() {
   const { path } = useStore(route);
-  const theme = useStore(app, (s) => s.theme);
+  useStore(app, (s) => s.theme); // the pages that read the theme render again
   const health = useStore(app, (s) => s.health);
   const [palette, setPalette] = useState(false);
   const [collapsed, setCollapsed] = useState(storedCollapsed);
@@ -325,7 +326,7 @@ function Shell() {
     setCollapsed((c) => {
       try {
         localStorage.setItem(COLLAPSED_KEY, c ? "0" : "1");
-      } catch (_) {}
+      } catch {}
       return !c;
     });
 

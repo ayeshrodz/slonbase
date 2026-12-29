@@ -48,7 +48,7 @@ export class ApiError extends Error {
 function readAuth() {
   try {
     return JSON.parse(localStorage.getItem(TOKEN_KEY) || "null");
-  } catch (_) {
+  } catch {
     return null;
   }
 }
@@ -124,7 +124,7 @@ export const session = {
         localStorage.setItem(TOKEN_KEY, JSON.stringify(next));
         stored = true;
       } else localStorage.removeItem(TOKEN_KEY);
-    } catch (_) {}
+    } catch {}
     adopt(next);
   },
   clear() {
@@ -146,7 +146,7 @@ export const session = {
     try {
       const payload = JSON.parse(atob(auth.token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
       return payload.exp - Date.now() / 1000;
-    } catch (_) {
+    } catch {
       return -1;
     }
   },
@@ -188,7 +188,7 @@ export async function request(method, path, body, options = {}) {
   if (type.includes("application/json")) {
     try {
       data = read(text);
-    } catch (_) {
+    } catch {
       data = null;
     }
   }
@@ -258,7 +258,7 @@ export async function listProjects() {
   if (PROJECT) {
     try {
       token = (JSON.parse(localStorage.getItem(MAIN_TOKEN_KEY) || "null") || {}).token;
-    } catch (_) {
+    } catch {
       token = null;
     }
   }
@@ -266,7 +266,7 @@ export async function listProjects() {
   try {
     const res = await fetch("/api/projects", { headers: { Authorization: token } });
     return res.ok ? (await res.json()).items : null;
-  } catch (_) {
+  } catch {
     return null;
   }
 }
@@ -286,7 +286,7 @@ export async function refreshAuth() {
     // news may not have arrived yet: the storage says)
     if (session.token !== asked || (stored && readAuth()?.token !== asked)) return;
     session.set(res.token, res.record);
-  } catch (_) {}
+  } catch {}
 }
 
 // a short-lived token for protected files (see getFileToken)
@@ -309,7 +309,7 @@ function tokenExpiry(token) {
     const part = String(token).split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
     const claims = JSON.parse(atob(part.padEnd(part.length + ((4 - (part.length % 4)) % 4), "=")));
     return typeof claims.exp === "number" ? claims.exp * 1000 : 0;
-  } catch (_) {
+  } catch {
     return 0;
   }
 }
@@ -335,13 +335,13 @@ export function realtime(topics, onEvent) {
       const { clientId } = JSON.parse(e.data);
       try {
         await api.post("/api/realtime", { clientId, subscriptions: topics });
-      } catch (_) {}
+      } catch {}
     });
     for (const topic of topics) {
       source.addEventListener(topic, (e) => {
         try {
           onEvent(topic, parse(e.data));
-        } catch (_) {}
+        } catch {}
       });
     }
     source.onerror = () => {

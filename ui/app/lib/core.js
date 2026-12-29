@@ -179,6 +179,7 @@ export function useLoader(load, deps) {
     return () => {
       live = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the caller says when to load again
   }, [...deps, tick]);
   return { ...state, reload: () => setTick((t) => t + 1) };
 }
@@ -188,6 +189,7 @@ export function useKey(handler, deps = []) {
     const fn = (e) => handler(e);
     window.addEventListener("keydown", fn);
     return () => window.removeEventListener("keydown", fn);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the caller says when the handler changes
   }, deps);
 }
 
@@ -205,7 +207,7 @@ export function useClickOutside(ref, onOutside, active = true) {
       clearTimeout(timer);
       document.removeEventListener("mousedown", fn);
     };
-  }, [active]);
+  }, [active, ref]);
 }
 
 export const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;

@@ -74,6 +74,7 @@ export function Thumb({ src, alt }) {
       seen.disconnect();
       waiting.delete(start);
       // (an image left loading goes on holding its connection, past its turn too)
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- the element of this moment is meant: the image that took the placeholder's place
       const image = place.current;
       if (asking && image?.tagName === "IMG" && !image.complete) image.removeAttribute("src");
       done();

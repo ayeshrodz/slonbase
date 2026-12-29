@@ -9,7 +9,7 @@ import { AuthFrame } from "./login.js";
 function claims(token) {
   try {
     return JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
-  } catch (_) {
+  } catch {
     return {};
   }
 }
@@ -44,6 +44,7 @@ function Verify({ base, token }) {
         setError(err.message);
         setState("error");
       });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the token is used once
   }, []);
   return html`<${AuthFrame} title="Email verification">
     ${state === "loading" && html`<div class="row muted"><${Spinner} /> Verifying…</div>`}

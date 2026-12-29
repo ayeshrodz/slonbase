@@ -92,6 +92,7 @@ build step. See [ui/README.md](ui/README.md).
   cargo audit        # known vulnerabilities in dependencies (cargo install cargo-audit)
   python3 scripts/check-structure.py           # layers, long functions and files (see below)
   node scripts/build-docs.mjs /tmp/docs        # when you change docs/: links and headings
+  (cd ui/test && npm ci && npm run lint)       # when you change ui/app or src/js: see below
   DATABASE_URL='postgres://...' ui/test/run.sh  # when you change the dashboard (ui/); see the script
   ```
 
@@ -129,6 +130,17 @@ anything new. It also fails on a line that is no longer needed: when you fix one
 the file (the check names it), so the list only gets shorter. If you move or rename listed code,
 `--write` makes the file again; look at the diff before you commit it. `--report` prints the
 figures and everything over the limits.
+
+## JavaScript check
+
+`npm run lint` in `ui/test` runs [ESLint](https://eslint.org) on the dashboard (`ui/app`, without
+`vendor`) and on the hooks runtime (`src/js/*.js`). It looks for mistakes, not style: undefined
+and unused names, and Preact hooks that don't list what they depend on. Where a hook leaves a
+dependency out on purpose, say why on an `eslint-disable-next-line` line.
+
+The unused imports there already are listed in `ui/test/lint-unused.txt`, by file and name
+([#590](https://github.com/ayeshrodz/slonbase/issues/590)). Like the structure check's list, it
+only gets shorter: when you remove one, delete its line (the check names it).
 
 ## Signing off your commits
 
