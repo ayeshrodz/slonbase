@@ -62,6 +62,31 @@ PocketBase's `{"status", "message", "data"}` shape and `/api/health` its `{"code
 
 ## Architecture
 
+### Layers
+
+The crate is being arranged in layers: a module may use its own layer and the layers listed above
+it in this table. CI checks it (`scripts/check-structure.py`, which lists the layer of every
+module), and `.github/structure-baseline` lists what doesn't follow the rule yet. The list only
+gets shorter. The order can change where the code shows that it is wrong.
+
+| Layer | Holds |
+|---|---|
+| `base` | errors, ids, dates, IP ranges, crypto, retry, lock keys, file system |
+| `sql` | identifiers, literals, table references, row order, one lexer |
+| `db` | pools, query helpers, transactions, error classes, TLS |
+| `config`, `settings` | reading, storing and publishing, with no knowledge of what a section holds |
+| `schema` | collections, fields, indexes, views, applying changes |
+| `filter` | parsing and compiling filters and sorts |
+| `core` | the running instance: registry, settings, ledger, cluster messages |
+| `records` | reading and writing records and files, without the web framework |
+| `auth` | sign-in, tokens, OTP, MFA, OAuth2, roles |
+| `outbound` | HTTP client, mail, webhooks, object storage |
+| `jobs` | queue, runs, schedules, job and step kinds |
+| `ops` | backups, import, projects, status, logs, metrics |
+| `realtime`, `hooks`, `js` | subscriptions, extension points, the JavaScript runtime |
+| `http` | routes, middleware, extractors, the dashboard's files |
+| `app`, `cli` | put everything together |
+
 ### Startup state machine
 
 ```text
