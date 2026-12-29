@@ -335,9 +335,8 @@ PLIST_END
     fi
     # (with neither, no superuser is known to have it: it stays for the next run)
     if [ -s "$PWFILE" ] && { [ -n "$EMAIL" ] || [ "$CONFIGURED" = yes ]; }; then
-        if [ -z "${SLONBASE_PASSWORD:-}" ]; then
-            note "Password:   $(as_user cat "$PWFILE")   (generated; shown only now. Change it in Settings > Team)"
-        fi
+        # also when this rerun was given another: a configured install still has the kept one
+        note "Password:   $(as_user cat "$PWFILE")   (generated; shown only now. Change it in Settings > Team)"
         as_user rm -f "$PWFILE"
     fi
     note "Config:     $CONFIG   Files and backups: $DATA"
