@@ -283,3 +283,8 @@ impl IntoResponse for ApiError {
         response
     }
 }
+
+/// A migration that failed for what it does, where the database and the files were fine.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct MigrationFailed(pub(crate) String);

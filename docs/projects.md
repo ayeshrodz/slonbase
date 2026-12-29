@@ -351,6 +351,9 @@ twice) is never served without them: its requests answer 503 until the files are
 restarts it (with `hooks.watch = false`, restart it yourself). It can't be created or connected
 while they are broken, and it can still be backed up and deleted.
 
+Nor can one whose [migrations](migrations.md) fail be created or connected: the answer names the
+migration. A migration that fails at a later start is tried again until it succeeds.
+
 **Deleting a project drops its database**, so the name must be repeated (`confirm`). Before
 that, slonbase backs the project up (`pre-delete-<time>.zip`). If the backup fails, nothing is
 deleted. The project's files and backups are kept, renamed to `<name>.deleted-<time>` in the

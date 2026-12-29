@@ -2586,3 +2586,92 @@ async fn delete_waits_for_a_connection_it_may_not_end() {
     tdb.drop_db().await;
     admin_exec(&admin_url, &format!("DROP ROLE IF EXISTS {main_role}")).await;
 }
+
+/// A migration that fails is the answer to creating its project, which holds up no other.
+#[cfg(feature = "js")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_migration_that_fails_is_the_answer_to_a_create() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir) = ready_app(&tdb).await;
+    let bearer = format!("Bearer {token}");
+    let admin = [("authorization", bearer.as_str())];
+    let create = |name: &str| json!({ "name": name, "superuserEmail": PROJECT_EMAIL, "superuserPassword": PROJECT_PASSWORD });
+    let migrations = dir.path().join("projects").join("blog").join("migrations");
+    std::fs::create_dir_all(&migrations).unwrap();
+    std::fs::write(
+        migrations.join("1_missing.js"),
+        "migrate((app) => { app.findCollectionByNameOrId('posts'); });",
+    )
+    .unwrap();
+
+    let answered = tokio::time::timeout(
+        Duration::from_secs(30),
+        request(&app, "POST", "/api/projects", &admin, Some(create("blog"))),
+    )
+    .await;
+    let (status, res) = answered.expect("the create is answered");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let message = res["message"].as_str().unwrap();
+    assert!(message.contains("1_missing.js"), "{message}");
+    assert!(!database_exists(&tdb, &format!("{}_blog", tdb.name)).await);
+
+    // migrations that can't be read are the server's trouble, not one migration's
+    let news = dir.path().join("projects").join("news");
+    std::fs::create_dir_all(&news).unwrap();
+    std::fs::write(news.join("migrations"), "not a directory").unwrap();
+    let (status, res) = request(&app, "POST", "/api/projects", &admin, Some(create("news"))).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{res}");
+
+    let (status, res) = request(&app, "POST", "/api/projects", &admin, Some(create("shop"))).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (status, _) = request(
+        &app,
+        "DELETE",
+        "/api/projects/shop?confirm=shop&backup=false",
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    tdb.drop_db().await;
+}
+
+/// A project whose migration fails at a later start stays unavailable, and can still be
+/// backed up and deleted.
+#[cfg(feature = "js")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_project_with_a_failing_migration_can_be_deleted() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir) = ready_app(&tdb).await;
+    let bearer = format!("Bearer {token}");
+    let admin = [("authorization", bearer.as_str())];
+    let project = json!({ "name": "blog", "superuserEmail": PROJECT_EMAIL, "superuserPassword": PROJECT_PASSWORD });
+    let (status, res) = request(&app, "POST", "/api/projects", &admin, Some(project)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let migrations = dir.path().join("projects").join("blog").join("migrations");
+    std::fs::create_dir_all(&migrations).unwrap();
+    std::fs::write(
+        migrations.join("1_missing.js"),
+        "migrate((app) => { app.findCollectionByNameOrId('posts'); });",
+    )
+    .unwrap();
+    let (status, _) = request(&app, "POST", "/api/projects/blog/restart", &admin, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = request(&app, "GET", "/p/blog/api/health", &[], None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+    let uri = "/api/projects/blog?confirm=blog";
+    let answered = tokio::time::timeout(
+        Duration::from_secs(60),
+        request(&app, "DELETE", uri, &admin, None),
+    )
+    .await;
+    let (status, res) = answered.expect("the delete is answered");
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert!(!database_exists(&tdb, &format!("{}_blog", tdb.name)).await);
+    tdb.drop_db().await;
+}

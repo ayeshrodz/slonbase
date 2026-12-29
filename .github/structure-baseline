@@ -22,7 +22,7 @@ long-file src/records/files.rs
 long-file src/records/values.rs
 long-file src/roles.rs
 long-file src/s3.rs
-long-function src/app.rs App::bootstrap_unchecked
+long-function src/app.rs App::bootstrap
 long-function src/automations.rs run
 long-function src/automations.rs run_step
 long-function src/automations.rs validate_step

@@ -370,12 +370,6 @@ impl App {
         if let Some(err) = &self.load_error {
             return Err(err.clone().into());
         }
-        self.bootstrap_unchecked().await
-    }
-
-    /// [`App::bootstrap`] even for an app whose hooks failed to load, which nothing may
-    /// serve: the backup made before its project is deleted.
-    pub(crate) async fn bootstrap_unchecked(&self) -> Result<()> {
         let config = self.config();
         let Some(url) = config.effective.database.url.clone() else {
             self.enter_setup(None);
@@ -522,6 +516,39 @@ impl App {
         }
         core.hooks.ready(&core).await;
         self.ready(core);
+    }
+
+    /// Starts a project that is being created or connected: a migration that fails is the
+    /// error, where [`App::bootstrap`] would try it again for good while the request holds up
+    /// the other projects.
+    pub(crate) async fn start_once(&self) -> Result<()> {
+        let config = self.config().effective;
+        let url = config.database.url.clone().context("no database URL")?;
+        let pool = db::connect_api(&url, &config.database)?;
+        let core = Core::start_with(pool, &url, &config, self.hooks.clone(), false).await?;
+        if let Err(err) = self.migrate(&core).await {
+            core.realtime.stop_listening();
+            return Err(err);
+        }
+        self.started_ok.send_replace(true);
+        core.hooks.ready(&core).await;
+        self.ready(core);
+        if let Some(project) = &self.project {
+            tracing::info!(%project, "project ready");
+        }
+        Ok(())
+    }
+
+    /// What the backup made before a project is deleted needs of it: one try, with no
+    /// migration applied and nothing served, so that hooks or migrations that fail don't stand
+    /// in the way.
+    pub(crate) async fn start_for_backup(&self) -> Result<Arc<Core>> {
+        let config = self.config().effective;
+        let url = config.database.url.clone().context("no database URL")?;
+        let pool = db::connect_api(&url, &config.database)?;
+        let key = crate::secrets::from_config(&config)?;
+        prepare(&pool, key.as_ref()).await?;
+        Core::start_with(pool, &url, &config, self.hooks.clone(), false).await
     }
 
     /// Applies the pending JavaScript migrations once.
