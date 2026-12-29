@@ -58,7 +58,8 @@ as_user() { # as_user <command...>
         --preserve-env=RUST_LOG,SLONBASE_SUPERUSER_PASSWORD,SLONBASE_SETUP_DATABASE_URL -- "$@" )
 }
 
-mac_psql() { as_user "$PG_PREFIX/bin/psql" -X -qtA -v ON_ERROR_STOP=1 -d postgres "$@"; }
+# over TCP, as slonbase connects: the server that is checked is the one that is used
+mac_psql() { as_user "$PG_PREFIX/bin/psql" -h 127.0.0.1 -X -qtA -v ON_ERROR_STOP=1 -d postgres "$@"; }
 
 # the newest release that has a macOS archive: a release goes out without one when no Mac was
 # free to build it. By version, not by date, so a late fix to an older line doesn't win. From the
@@ -259,8 +260,6 @@ macos_install() {
     if [ -n "$EMAIL" ]; then
         say "Creating the first superuser"
         PASSWORD=${SLONBASE_PASSWORD:-}
-        # a password kept from an attempt that failed is no longer the one
-        [ -z "$PASSWORD" ] || as_user rm -f "$PWFILE"
         if [ -z "$PASSWORD" ]; then
             if [ ! -s "$PWFILE" ]; then
                 random_hex 12 | as_user tee "$PWFILE" >/dev/null
@@ -275,6 +274,9 @@ macos_install() {
             --hooks-dir "$DATA/hooks" --migrations-dir "$DATA/migrations" \
             --projects-path "$DATA/projects" --email "$EMAIL"
         as_user rm -f "$STATE"
+        # setup took the given one, so one kept from a failed attempt is no longer it. Only now:
+        # until setup succeeds, the kept one may be the superuser's
+        [ -z "${SLONBASE_PASSWORD:-}" ] || as_user rm -f "$PWFILE"
         unset RUST_LOG SLONBASE_SUPERUSER_PASSWORD SLONBASE_SETUP_DATABASE_URL
     fi
 

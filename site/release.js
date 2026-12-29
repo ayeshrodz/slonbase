@@ -160,9 +160,9 @@ export function commands(rel, { candidate = false } = {}) {
       cm("# on a Mac (Apple silicon, with Homebrew):"),
       escape(`curl -fsSL ${SITE}/install.sh | sudo SLONBASE_VERSION=${v} sh`),
     )
-    : null;
+    : cm(`# on a Mac: ${tag} has no macOS archive`);
   // (data-os: the Copy button takes the lines of the visitor's system only)
-  const system = (os, text) => (onMac && text ? `<span data-os="${os}">${text}</span>` : text);
+  const system = (os, text) => `<span data-os="${os}">${text}</span>`;
   out.linux = candidate
     ? lines(system("linux", has(deb) ? viaInstaller(deb, has(rpm) ? ` (Debian/Ubuntu shown; on Fedora/RHEL use ${rpm})` : " (Debian/Ubuntu)")
       : has(rpm) ? viaInstaller(rpm, " (Fedora/RHEL)")

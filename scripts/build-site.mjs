@@ -136,6 +136,8 @@ function test() {
   const cand = commands(rel("v2.8.0-rc.1"), { candidate: true });
   check(cand.linux.includes("SLONBASE_PACKAGE=&quot;$PWD/slonbase_2.8.0-rc.1_amd64.deb&quot;") && cand.linux.includes("releases/download/v2.8.0-rc.1/slonbase_2.8.0-rc.1_amd64.deb"), "a candidate's Linux command installs its own package");
   check(cand.linux.includes("sudo SLONBASE_VERSION=2.8.0-rc.1 sh"), "a candidate's install box keeps a command for a Mac");
+  const noMac = commands(rel("v2.8.0-rc.1", { assets: [{ name: "SHA256SUMS" }, { name: "slonbase_2.8.0-rc.1_amd64.deb" }] }), { candidate: true });
+  check(noMac.linux.includes('data-os="linux"') && noMac.linux.includes("has no macOS archive") && !noMac.linux.includes("SLONBASE_VERSION"), "a candidate without a macOS archive says so, and its commands stay Linux's");
   const bare = commands(rel("v2.8.0-rc.1", { assets: [{ name: "SHA256SUMS" }] }), { candidate: true });
   check(["linux", "bin", "apt", "dnf"].every((t) => !bare[t].includes("curl -fsSLO")) && bare.bin.includes("has no Linux archive"), "a candidate without Linux files gets no download of them");
   check(bare.win.includes("git clone --branch v2.8.0-rc.1 --depth 1"), "the source fallback builds the release's own tag");
