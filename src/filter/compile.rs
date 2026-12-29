@@ -243,6 +243,21 @@ pub fn compile(expr: &Expr, scope: &Scope, params: &mut Params) -> Result<String
     Ok(compiler.finish(sql))
 }
 
+/// Compiles a rule as it is stored: one an earlier release saved, which couldn't be saved now,
+/// is answered rather than refused.
+pub(crate) fn compile_stored(
+    expr: &Expr,
+    scope: &Scope,
+    params: &mut Params,
+) -> Result<String, CompileError> {
+    let mut compiler = Compiler {
+        stored: true,
+        ..Compiler::new(scope, params)
+    };
+    let sql = compiler.expr(expr)?;
+    Ok(compiler.finish(sql))
+}
+
 /// How an expression is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reading {
@@ -549,6 +564,8 @@ struct Compiler<'a, 'p> {
     /// Read JSON paths as JSON rather than as text (for sorting).
     json_values: bool,
     reading: Reading,
+    /// Whether the expression is a stored rule.
+    stored: bool,
     /// The comparison being compiled reads something it can't.
     unreadable: bool,
     /// Compare without taking two empty values as equal: the items of a list on its own with
@@ -596,6 +613,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             lookups: Vec::new(),
             json_values: false,
             reading: Reading::Rule,
+            stored: false,
             unreadable: false,
             plain_equality: false,
             from_request: (false, false),
@@ -883,11 +901,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
         // (the whole comparison, or `!= true` of such a path would let everything through)
         if [&cmp.left, &cmp.right].into_iter().any(calls_with_variable) {
             // releases before 2.8.7 saved such rules: they let nothing through
-            let of_a_client = self.reading == Reading::Rule && !self.scope.allow_hidden;
-            if self.reading == Reading::Saving || of_a_client {
-                return fail("jsonPath() can't use variables");
+            if self.stored || matches!(self.reading, Reading::Protection | Reading::Previous) {
+                return Ok(Some(self.undecided()));
             }
-            return Ok(Some(self.undecided()));
+            return fail("jsonPath() can't use variables");
         }
         let is_condition = |o: &Operand| matches!(o, Operand::Call { name, .. } if matches!(name.as_str(), "fts" | "jsonContains" | "jsonPath"));
         let (call, other) = match (&cmp.left, &cmp.right) {
@@ -3762,6 +3779,19 @@ mod tests {
         compile_str(filter, false).unwrap().0
     }
 
+    /// A stored rule as SQL.
+    fn stored_sql(rule: &str) -> String {
+        let c = collection();
+        let request = RequestInfo::new("GET");
+        let scope = Scope {
+            collection: &c,
+            alias: "t",
+            request: &request,
+            allow_hidden: true,
+        };
+        compile_stored(&parse(rule).unwrap(), &scope, &mut Params::default()).unwrap()
+    }
+
     #[test]
     fn typed_comparisons() {
         assert_eq!(sql("title = 'abc'"), r#"(t."title" = $1::text)"#);
@@ -3984,7 +4014,9 @@ mod tests {
             "= true", "!= true", "= false", "!= false", "= title", "?= true",
         ] {
             let rule = format!("jsonPath(meta, '$.a ? (@ > $min)') {op}");
-            let (sql, _) = compile_str(&rule, true).unwrap();
+            // (refused as a filter, a superuser's too)
+            assert!(compile_str(&rule, true).is_err(), "{rule}");
+            let sql = stored_sql(&rule);
             assert_eq!(sql, "FALSE", "{rule}");
         }
     }

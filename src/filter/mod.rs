@@ -63,6 +63,16 @@ pub fn to_sql(input: &str, scope: &Scope, params: &mut Params) -> Result<String,
     compile(&expr, scope, params)
 }
 
+/// Like [`to_sql`], for a stored rule (see [`compile::compile_stored`]).
+pub(crate) fn rule_to_sql(
+    input: &str,
+    scope: &Scope,
+    params: &mut Params,
+) -> Result<String, CompileError> {
+    let expr = parse(input).map_err(|e| CompileError(e.0))?;
+    compile::compile_stored(&expr, scope, params)
+}
+
 /// Like [`to_sql_with_params`], for the filter of a stored job (see
 /// [`compile::compile_job`]).
 pub(crate) fn to_sql_for_job(

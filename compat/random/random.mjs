@@ -93,6 +93,8 @@ for (let i = 0; i < 300; i++) await create("superuser", g.tiny(i));
 for (let i = 0; i < 500; i++) await create(anyone(), g.body(r, ids));
 // (a failure is counted and the run goes on)
 await create("superuser", { text: "after the tiny points", spot: { lon: 10, lat: 20 } });
+// (only the random requests count against the floors)
+const seeded = accepted.creates;
 // (so that what reads the stored view finds records)
 await must("POST", "/api/collections/kept/refresh");
 
@@ -169,23 +171,29 @@ for (let i = 0; i < requests; i++) {
 for (const [name, type] of [["mail", "number"], ["rich", "bool"], ["one", "text"], ["doc", "text"]]) {
   const current = await must("GET", "/api/collections/things");
   const fields = current.fields.map((f) => (f.name === name ? { name, type } : f));
-  await must("PATCH", "/api/collections/things", { fields, indexes: [] });
+  // (only the index of a retyped field goes)
+  const indexes = current.indexes.filter((index) => !index.includes("i_doc"));
+  await must("PATCH", "/api/collections/things", { fields, indexes });
   for (let i = 0; i < 50; i++) await read();
 }
 await must("POST", "/api/collections/kept/refresh");
 
 const stored = async () => {
-  const out = [];
+  const out = [(await must("GET", "/api/collections/things")).indexes];
   for (const collection of ["things", "others", "kept"]) {
-    const page = await must("GET", list(collection, { sort: "id", perPage: "200" }));
-    out.push({ collection, total: page.totalItems, items: page.items });
+    for (let page = 1, pages = 1; page <= pages; page++) {
+      const res = await must("GET", list(collection, { sort: "id", perPage: "500", page }));
+      pages = res.totalPages;
+      out.push(res.items);
+    }
   }
   return JSON.stringify(out);
 };
 const before = await stored();
 await must("POST", "/api/backups", { name: "random.zip" });
 // (gone unless the restore brings it back)
-await must("DELETE", `${records}/${written[0]}`).catch(() => {});
+const [gone] = (await must("GET", list("things", { perPage: "1" }))).items;
+await must("DELETE", `${records}/${gone.id}`);
 await must("POST", "/api/backups/random.zip/restore");
 let back = false;
 for (let i = 0; i < 600 && !back; i++) {
@@ -201,7 +209,7 @@ await must("POST", records, { text: "after the restore", spot: { lon: 1, lat: 1 
 // a run whose requests are mostly refused checks little
 const floors = { lists: requests / 10, creates: requests / 100, updates: requests / 200, batches: requests / 1000 };
 for (const [what, least] of Object.entries(floors)) {
-  if (accepted[what] < least) failures.push({ status: accepted[what], method: `too few ${what} accepted`, path: `under ${least}` });
+  if (accepted[what] - (what === "creates" ? seeded : 0) < least) failures.push({ status: accepted[what], method: `too few ${what} accepted`, path: `under ${least}` });
 }
 if (slowStatements > 20) failures.push({ status: 503, method: "statements stopped for taking too long", path: String(slowStatements) });
 

@@ -10,7 +10,7 @@ use serde_json::json;
 
 use super::*;
 use crate::collections::model::FIELD_EMAIL;
-use crate::filter::to_sql;
+use crate::filter::rule_to_sql;
 
 pub async fn history(
     State(app): State<Arc<App>>,
@@ -59,7 +59,7 @@ pub async fn history(
                 request: &request,
                 allow_hidden: true,
             };
-            let rule = to_sql(rule, &scope, &mut params)
+            let rule = rule_to_sql(rule, &scope, &mut params)
                 .map_err(|e| ApiError::internal(anyhow::anyhow!("invalid stored rule: {e}")))?;
             condition = format!("{condition} AND ({rule})");
         }

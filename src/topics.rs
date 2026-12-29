@@ -3,7 +3,7 @@
 
 use crate::collections::model::Collection;
 use crate::collections::store::Registry;
-use crate::filter::{Params, RequestInfo, Scope, to_sql};
+use crate::filter::{Params, RequestInfo, Scope, rule_to_sql};
 use crate::settings::TopicRule;
 
 /// What the events of published messages have as their collection (no collection's id).
@@ -57,7 +57,7 @@ pub fn condition(rule: &str, request: &RequestInfo, params: &mut Params) -> Resu
         request,
         allow_hidden: true,
     };
-    to_sql(rule, &scope, params).map_err(|e| e.to_string())
+    rule_to_sql(rule, &scope, params).map_err(|e| e.to_string())
 }
 
 /// What is wrong with a rule, if anything, against the collections there are.
