@@ -17,6 +17,15 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **Numbers compared with `strftime()`**: since 2.8.6, a filter or rule such as
+  `year >= strftime('%Y', 'now')` answered 500 on a view collection, and where it also read a
+  case-insensitive field (#642). On such a field, `code = strftime(...)` also ignores case again,
+  whichever side the function is on.
+- **`jsonPath()` with a variable (#641)**, such as `$min`, was accepted while there were no records
+  and failed once there were. It is now refused in filters and in rules being saved. In a rule
+  saved by an earlier release, the comparison with such a path now lets nothing through (in an
+  `mfa.rule` it holds), the rest of the rule reads as before, and the collection can't be changed
+  or imported until the rule is rewritten.
 - **First superuser from the command line (#607):** a server that waits to be set up now starts
   within a few seconds of `slonbase superuser upsert`, or of a setup made on another instance.
 - **Restarting a project (#628)** restarts it on every instance, not only the one that answered.

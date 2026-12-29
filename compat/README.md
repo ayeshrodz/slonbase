@@ -20,6 +20,22 @@ POCKETBASE_BIN=/path/to/pocketbase ./run.sh pocketbase
 superuser and runs `node --test`; the server log is printed when a test fails. Each test file
 creates its own collections with unique names.
 
+## Random input
+
+`random/run.sh` starts slonbase on an empty database and sends it random filters, sorts, rules,
+record values and batches over every field type that needs no PostgreSQL extension, then changes
+field types and backs up and restores. It fails on an answer of 500 or above, on a panic, and on
+a filter that is accepted while there are no records and refused once there are.
+
+```sh
+cargo build
+DATABASE_URL='postgres://postgres:postgres@127.0.0.1:5432/random?sslmode=disable' \
+compat/random/run.sh
+```
+
+`RANDOM_SEED` (default 1) chooses what is sent: a run names its seed, and the same seed sends the
+same requests. `RANDOM_REQUESTS` (default 20000) sets how many.
+
 ## Differential runs
 
 `diff/run.sh` starts PocketBase and slonbase side by side on fresh data stores, seeds both the

@@ -243,6 +243,21 @@ pub fn compile(expr: &Expr, scope: &Scope, params: &mut Params) -> Result<String
     Ok(compiler.finish(sql))
 }
 
+/// Compiles a rule as it is stored: one an earlier release saved, which couldn't be saved now,
+/// is answered rather than refused.
+pub(crate) fn compile_stored(
+    expr: &Expr,
+    scope: &Scope,
+    params: &mut Params,
+) -> Result<String, CompileError> {
+    let mut compiler = Compiler {
+        stored: true,
+        ..Compiler::new(scope, params)
+    };
+    let sql = compiler.expr(expr)?;
+    Ok(compiler.finish(sql))
+}
+
 /// How an expression is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reading {
@@ -549,6 +564,8 @@ struct Compiler<'a, 'p> {
     /// Read JSON paths as JSON rather than as text (for sorting).
     json_values: bool,
     reading: Reading,
+    /// Whether the expression is a stored rule.
+    stored: bool,
     /// The comparison being compiled reads something it can't.
     unreadable: bool,
     /// Compare without taking two empty values as equal: the items of a list on its own with
@@ -596,6 +613,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             lookups: Vec::new(),
             json_values: false,
             reading: Reading::Rule,
+            stored: false,
             unreadable: false,
             plain_equality: false,
             from_request: (false, false),
@@ -662,6 +680,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let mut inner = Compiler {
             // aliases keep counting, so the rule's never shadow the filter's
             aliases: self.aliases,
+            stored: true,
             ..Compiler::new(&scope, &mut *self.params)
         };
         let compiled = inner.expr(&expr).map(|sql| inner.finish(sql));
@@ -718,6 +737,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         let mut inner = Compiler {
             aliases: self.aliases,
+            stored: true,
             ..Compiler::new(&scope, &mut *self.params)
         };
         let compiled = inner.expr(&expr).map(|sql| inner.finish(sql));
@@ -880,6 +900,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
     }
 
     fn condition_cmp(&mut self, cmp: &Cmp) -> Result<Option<String>, CompileError> {
+        // (the whole comparison, or `!= true` of such a path would let everything through)
+        if [&cmp.left, &cmp.right].into_iter().any(calls_with_variable) {
+            // releases before 2.8.7 saved such rules: they let nothing through
+            if self.stored || matches!(self.reading, Reading::Protection | Reading::Previous) {
+                return Ok(Some(self.undecided()));
+            }
+            return fail("jsonPath() can't use variables");
+        }
         let is_condition = |o: &Operand| matches!(o, Operand::Call { name, .. } if matches!(name.as_str(), "fts" | "jsonContains" | "jsonPath"));
         let (call, other) = match (&cmp.left, &cmp.right) {
             (call, other) | (other, call) if is_condition(call) => (call, other),
@@ -1014,6 +1042,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
         // a client's regular expression could keep the database busy
         if !self.scope.allow_hidden && uses_like_regex(path) {
             return fail("jsonPath() can't use like_regex in a request's filter");
+        }
+        // (nothing gives one a value, and PostgreSQL says so only when there is a row)
+        if names_variable(path) {
+            return fail("jsonPath() can't use variables");
         }
         let calls = calls_method(path);
         let path = self.params.push(path.clone());
@@ -2027,9 +2059,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let plan = strftime_plan(format_text, &modifier_texts);
         let call = |c: &mut Self, value: &str, ty: Ty| {
             let mut time = scalar_text(value, ty);
-            // (strftime() matches patterns, which the collation of a case-insensitive field refuses)
+            // (strftime() matches patterns, which the collation of a case-insensitive field
+            // refuses. The sub-select keeps the collation named here off the result, which would
+            // clash with the one a comparison with a number names)
             if c.loose_text && matches!(ty, Ty::Text | Ty::Dyn) {
-                time = format!("({time}) COLLATE \"default\"");
+                time = format!("(SELECT ({time}) COLLATE \"default\")");
             }
             let slow =
                 format!("coalesce(_slonbase.strftime({format}, {time}, {modifiers}, {now}), '')");
@@ -3220,6 +3254,48 @@ fn calls_method(path: &str) -> bool {
     })
 }
 
+/// Whether a JSON path names a variable (`$name`, `$1`, `$"name"`): a `$` with a name after it,
+/// outside strings, comments and escapes.
+fn names_variable(path: &str) -> bool {
+    // (a name takes any character that is neither special nor blank)
+    let ends_name = |c: char| "?%$.[]{}()|&!=<>@#,*:-+/\\\" \t\n\r\x0c".contains(c);
+    let mut chars = path.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                while let Some(c) = chars.next() {
+                    match c {
+                        '\\' => drop(chars.next()),
+                        '"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            // (of a key: an escaped quote starts no string)
+            '\\' => drop(chars.next()),
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut star = false;
+                for c in chars.by_ref() {
+                    if star && c == '/' {
+                        break;
+                    }
+                    star = c == '*';
+                }
+            }
+            '$' if chars.peek().is_some_and(|&n| n == '"' || !ends_name(n)) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether the operand is a `jsonPath()` whose path names a variable.
+fn calls_with_variable(operand: &Operand) -> bool {
+    matches!(operand, Operand::Call { name, args } if name == "jsonPath"
+        && matches!(args.get(1), Some(Operand::Text(path)) if names_variable(path)))
+}
+
 /// Whether `text` is a number (`-1.5`, `.5`, `2e-3`) that PostgreSQL's `numeric` holds: its
 /// digits and exponent are kept far below numeric's limits (131072 digits before the point,
 /// 16383 after), beyond which a cast fails.
@@ -3705,6 +3781,19 @@ mod tests {
         compile_str(filter, false).unwrap().0
     }
 
+    /// A stored rule as SQL.
+    fn stored_sql(rule: &str) -> String {
+        let c = collection();
+        let request = RequestInfo::new("GET");
+        let scope = Scope {
+            collection: &c,
+            alias: "t",
+            request: &request,
+            allow_hidden: true,
+        };
+        compile_stored(&parse(rule).unwrap(), &scope, &mut Params::default()).unwrap()
+    }
+
     #[test]
     fn typed_comparisons() {
         assert_eq!(sql("title = 'abc'"), r#"(t."title" = $1::text)"#);
@@ -3919,6 +4008,74 @@ mod tests {
         // a key named `null` is a key, not a NULL element of the array
         let (sql, _) = compile_str("meta.null = 'x'", false).unwrap();
         assert!(sql.contains(r#"#>> '{"null"}'::text[]"#), "{sql}");
+    }
+
+    #[test]
+    fn a_stored_rule_with_a_variable_lets_nothing_through() {
+        for op in [
+            "= true", "!= true", "= false", "!= false", "= title", "?= true",
+        ] {
+            let rule = format!("jsonPath(meta, '$.a ? (@ > $min)') {op}");
+            // (refused as a filter, a superuser's too)
+            assert!(compile_str(&rule, true).is_err(), "{rule}");
+            let sql = stored_sql(&rule);
+            assert_eq!(sql, "FALSE", "{rule}");
+        }
+    }
+
+    #[test]
+    fn json_path_variables() {
+        // no filter can give one a value, so it is refused whatever is stored
+        for path in [
+            "$€",
+            "$;",
+            "$ ? (@ starts with$p)",
+            r#"$.a\" ? (@ == $x)"#,
+            "$1",
+            "$a.b",
+            "$.a ? (@ > $min)",
+            r#"$"x""#,
+            "$ /* . */ ? (@ == $x)",
+        ] {
+            assert!(names_variable(path), "{path}");
+        }
+        assert!(compile_str("jsonPath(meta, '$.a ? (@ > $min)') = true", false).is_err());
+        for path in [
+            "$",
+            "$.a[*] ? (@ > 1)",
+            r#"$.a ? (@ == "$1")"#,
+            r#"$."$x""#,
+            "$ /* $x */",
+            r"$.a\$b",
+        ] {
+            let filter = format!("jsonPath(meta, '{path}') = true");
+            assert!(!names_variable(path), "{path}");
+            assert!(compile_str(&filter, false).is_ok(), "{path}");
+        }
+    }
+
+    #[test]
+    fn another_collections_stored_rule_is_read_as_stored() {
+        let posts = collection();
+        let mut notes = collection();
+        notes.id = "notes_id".into();
+        notes.name = "notes".into();
+        notes.list_rule = Some("jsonPath(meta, '$ ? (@ == $v)') = true || id != ''".into());
+        let mut request = RequestInfo::new("GET");
+        request.registry = Some(std::sync::Arc::new(Registry::new(vec![
+            posts.clone(),
+            notes,
+        ])));
+        let scope = Scope {
+            collection: &posts,
+            alias: "t",
+            request: &request,
+            allow_hidden: false,
+        };
+        let filter = parse("@collection.notes.id != ''").unwrap();
+        let sql = compile(&filter, &scope, &mut Params::default()).unwrap();
+        // the rule's other half still lets records through
+        assert!(sql.contains(r#""id" IS DISTINCT FROM"#), "{sql}");
     }
 
     #[test]

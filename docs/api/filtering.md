@@ -296,8 +296,8 @@ Functions and lookups:
   The `json*()` functions take a JSON or multi-valued field of the record itself, or a path in
   a JSON field (`meta.tags`), not a relation path such as `author.meta`;
 - `jsonPath(field, path)`: the [SQL/JSON path](https://www.postgresql.org/docs/current/functions-json.html#FUNCTIONS-SQLJSON-PATH)
-  finds something, e.g. `jsonPath(meta, '$.sizes[*] ? (@ > 40)') = true` (`like_regex` only in
-  rules and for superusers);
+  finds something, e.g. `jsonPath(meta, '$.sizes[*] ? (@ > 40)') = true` (a path takes no
+  variables, and `like_regex` only in rules and for superusers);
 - `jsonType(field)`: `object`, `array`, `string`, `number`, `boolean` or `null`, or empty when
   there is nothing at the path, e.g. `jsonType(meta.tags) = 'array'`;
 - `strftime(format, [time, modifiers...])`, which formats a date as

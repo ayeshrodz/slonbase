@@ -11,7 +11,7 @@ use crate::auth::RequestAuth;
 use crate::collections::model::{Collection, FIELD_EMAIL_VISIBILITY, RuleAction};
 use crate::collections::model::{FIELD_EMAIL, FIELD_PASSWORD, Field};
 use crate::error::ApiError;
-use crate::filter::{Params, RequestInfo, Scope, quote_ident, to_sql};
+use crate::filter::{Params, RequestInfo, Scope, quote_ident, rule_to_sql};
 
 /// The rule condition for an action, `None` when nothing needs checking.
 pub fn rule_sql(
@@ -34,7 +34,7 @@ pub fn rule_sql(
                 request,
                 allow_hidden: true,
             };
-            to_sql(rule, &scope, params)
+            rule_to_sql(rule, &scope, params)
                 .map(Some)
                 .map_err(|e| ApiError::internal(anyhow::anyhow!("invalid stored rule: {e}")))
         }
@@ -59,7 +59,7 @@ pub fn manage_rule_sql(
         request,
         allow_hidden: true,
     };
-    match to_sql(rule, &scope, params) {
+    match rule_to_sql(rule, &scope, params) {
         Ok(sql) => Ok(Some(sql)),
         // an earlier release saved it: nobody manages with it, and what doesn't need a
         // manager goes on working (a stored warning names the rule)

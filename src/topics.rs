@@ -3,7 +3,7 @@
 
 use crate::collections::model::Collection;
 use crate::collections::store::Registry;
-use crate::filter::{Params, RequestInfo, Scope, to_sql};
+use crate::filter::{CompileError, Params, RequestInfo, Scope, rule_to_sql, to_sql};
 use crate::settings::TopicRule;
 
 /// What the events of published messages have as their collection (no collection's id).
@@ -49,6 +49,15 @@ pub fn rule_for<'a>(topics: &'a [TopicRule], name: &'a str) -> Option<(&'a Topic
 /// The condition of a topic's rule: a rule reads who asks and other collections, having no
 /// record of its own.
 pub fn condition(rule: &str, request: &RequestInfo, params: &mut Params) -> Result<String, String> {
+    compiled(rule, request, params, rule_to_sql)
+}
+
+fn compiled(
+    rule: &str,
+    request: &RequestInfo,
+    params: &mut Params,
+    compile: fn(&str, &Scope, &mut Params) -> Result<String, CompileError>,
+) -> Result<String, String> {
     let no_record: Collection =
         serde_json::from_value(serde_json::json!({ "name": "topic" })).expect("a collection");
     let scope = Scope {
@@ -57,7 +66,7 @@ pub fn condition(rule: &str, request: &RequestInfo, params: &mut Params) -> Resu
         request,
         allow_hidden: true,
     };
-    to_sql(rule, &scope, params).map_err(|e| e.to_string())
+    compile(rule, &scope, params).map_err(|e| e.to_string())
 }
 
 /// What is wrong with a rule, if anything, against the collections there are.
@@ -67,7 +76,8 @@ pub fn check_rule(rule: &str, registry: &Registry) -> Option<String> {
     }
     let mut request = RequestInfo::new("GET");
     request.registry = Some(std::sync::Arc::new(registry.clone()));
-    condition(rule, &request, &mut Params::default()).err()
+    // (as a rule being saved is read, not as one that is stored)
+    compiled(rule, &request, &mut Params::default(), to_sql).err()
 }
 
 #[cfg(test)]
@@ -89,6 +99,12 @@ mod tests {
         for bad in ["", "a/b", "a*b", "a b", "a?x", &"x".repeat(101)] {
             assert!(!valid_pattern(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_rule_being_saved_takes_no_path_variable() {
+        let rule = "jsonPath(x, '$v') = true";
+        assert!(check_rule(rule, &Registry::new(Vec::new())).is_some());
     }
 
     #[test]
