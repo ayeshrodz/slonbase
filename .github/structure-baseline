@@ -1,4 +1,4 @@
-# What breaks the structure rules today (scripts/check-structure.py, docs/plans/2.9.0.md).
+# What breaks the structure rules today (scripts/check-structure.py; CONTRIBUTING.md, "Structure check").
 # CI fails on anything that isn't listed here, and on a line that is no longer needed: remove
 # the line when you fix it. Don't add lines; if you must, say why in your pull request.
 long-file src/automations.rs

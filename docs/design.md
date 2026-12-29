@@ -62,6 +62,36 @@ PocketBase's `{"status", "message", "data"}` shape and `/api/health` its `{"code
 
 ## Architecture
 
+### Layers
+
+The crate is being arranged in layers: a module may use its own layer and the layers listed above
+it in this table. CI checks that imports follow this (`scripts/check-structure.py`, which lists the
+modules of every layer), and `.github/structure-baseline` lists the imports that don't yet. The list
+only gets shorter.
+
+The table shows where the code is going, not only where it is. `base`, `sql`, `schema` and `ops` are
+not modules of their own yet, and some of what is listed is still to be done, such as one lexer for
+SQL, records free of the web framework, and settings that don't know what their sections hold. The
+order can change where the code shows that it is wrong.
+
+| Layer | Is to hold |
+|---|---|
+| `base` | errors, ids, dates, IP ranges, crypto, retry, lock keys, file system |
+| `sql` | identifiers, literals, table references, row order, one lexer |
+| `db` | pools, query helpers, transactions, error classes, TLS |
+| `config`, `settings` | reading, storing and publishing, with no knowledge of what a section holds |
+| `schema` | collections, fields, indexes, views, applying changes |
+| `filter` | parsing and compiling filters and sorts |
+| `core` | the running instance: registry, settings, ledger, cluster messages |
+| `records` | reading and writing records and files, without the web framework |
+| `auth` | sign-in, tokens, OTP, MFA, OAuth2, roles |
+| `outbound` | HTTP client, mail, webhooks, object storage |
+| `jobs` | queue, runs, schedules, job and step kinds |
+| `ops` | backups, import, projects, status, logs, metrics |
+| `realtime`, `hooks`, `js` | subscriptions, extension points, the JavaScript runtime |
+| `http` | routes, middleware, extractors, the dashboard's files |
+| `app`, `cli` | put everything together |
+
 ### Startup state machine
 
 ```text

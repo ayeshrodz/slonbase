@@ -190,9 +190,8 @@ const order = SECTIONS.flatMap((s) => s.pages);
 {
   // every guide in docs/ is listed above, with a short title and a description: a page missing
   // here would silently not be published (its links would leave the site for GitHub).
-  // docs/plans/ holds release plans, which are read in the repository and not on the site
   const listed = new Set(order);
-  const missing = fs.readdirSync(path.join(ROOT, "docs"), { recursive: true }).map((f) => f.split(path.sep).join("/")).filter((f) => f.endsWith(".md") && !f.startsWith("plans/")).map((f) => f.slice(0, -3)).filter((slug) => !listed.has(slug));
+  const missing = fs.readdirSync(path.join(ROOT, "docs"), { recursive: true }).map((f) => f.split(path.sep).join("/")).filter((f) => f.endsWith(".md")).map((f) => f.slice(0, -3)).filter((slug) => !listed.has(slug));
   const undescribed = order.filter((slug) => !SHORT[slug] || !BLURB[slug] || !SEO_TITLE[slug]);
   // search results cut longer ones short
   const long = order.filter((slug) => (SEO_TITLE[slug] || "").length > 65 || (BLURB[slug] || "").length > 160);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks the shape of the Rust code in src/ (docs/plans/2.9.0.md, item 1.1):
+"""Checks the shape of the Rust code in src/ (docs/design.md, "Layers"):
 
   upward imports   a module uses one from a layer listed below its own (LAYERS)
   long functions   more than 100 lines, without comments, blank lines and unit tests
@@ -58,7 +58,7 @@ LAYERS = [
     ("app, cli", "app cli lib main"),
 ]
 
-# modules LAYERS names that the 2.9.0 plan has yet to create; every other name in it must exist
+# layers in LAYERS that are not modules yet; every other name in it must exist
 PLANNED = {"base", "sql", "schema", "ops"}
 # submodules of these names don't take their parent's layer: each one needs its own entry
 OWN_ENTRY = ["records::auth_*"]
@@ -652,7 +652,7 @@ def measure(sources, planned=None):
     if unknown:
         raise SystemExit(
             f"no layer for {', '.join(unknown)}: add it to LAYERS in scripts/check-structure.py "
-            "(docs/plans/2.9.0.md, \"Target layout\")"
+            "(docs/design.md, \"Layers\")"
         )
     found = set()
     pairs = collections.Counter()
@@ -707,7 +707,7 @@ def report(figures):
 
 
 HEADER = """\
-# What breaks the structure rules today (scripts/check-structure.py, docs/plans/2.9.0.md).
+# What breaks the structure rules today (scripts/check-structure.py; CONTRIBUTING.md, "Structure check").
 # CI fails on anything that isn't listed here, and on a line that is no longer needed: remove
 # the line when you fix it. Don't add lines; if you must, say why in your pull request.
 """
