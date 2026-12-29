@@ -20,9 +20,10 @@ changes, listed in its **Upgrading** section.
   case-insensitive field (#642). On such a field, `code = strftime(...)` also ignores case again,
   whichever side the function is on.
 - **`jsonPath()` with a variable (#641)**, such as `$min`, was accepted while there were no records
-  and failed once there were. It is now refused in filters and in rules being saved. A rule saved
-  by an earlier release with one now lets nothing through (an `mfa.rule` asks for the second
-  factor), and its collection can't be changed or imported until the rule is rewritten.
+  and failed once there were. It is now refused in filters and in rules being saved. In a rule
+  saved by an earlier release, the comparison with such a path now lets nothing through (in an
+  `mfa.rule` it holds), the rest of the rule reads as before, and the collection can't be changed
+  or imported until the rule is rewritten.
 - **Realtime right after a start (#625):** a subscription made before the server had first read
   the events could miss one written just then. It now waits for that read, and is answered 503 if
   it takes more than 3 seconds.
