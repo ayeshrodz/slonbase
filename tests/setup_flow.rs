@@ -404,6 +404,33 @@ async fn until_ready(app: &std::sync::Arc<slonbase::app::App>) {
 }
 
 #[tokio::test]
+async fn a_waiting_server_leaves_a_newer_database_alone() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (_dir, path) = temp_config();
+    let waiting = new_app(&path, Some(tdb.url.clone()));
+    waiting.bootstrap().await.unwrap();
+
+    // a newer version migrates the database, then the first superuser appears
+    let client = tdb.pool().get().await.unwrap();
+    client
+        .batch_execute(
+            r#"INSERT INTO _slonbase.migrations (version, name) VALUES (9999, 'newer');
+               INSERT INTO slonbase."_superusers" (id, email, password, "tokenKey", "emailVisibility",
+                   verified, created, updated)
+               VALUES ('newersuperuser1', 'owner@example.com', 'x', 'y', FALSE, TRUE, now(), now())"#,
+        )
+        .await
+        .unwrap();
+
+    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+    assert!(matches!(waiting.mode(), Mode::Setup(_)));
+    drop(client);
+    tdb.drop_db().await;
+}
+
+#[tokio::test]
 async fn a_waiting_server_notices_a_superuser_made_elsewhere() {
     let Some(tdb) = TestDb::create().await else {
         return;

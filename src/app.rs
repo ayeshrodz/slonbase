@@ -338,12 +338,16 @@ impl App {
         task
     }
 
-    /// Ends the start [`App::spawn_bootstrap`] began, if it is still running: the project was
-    /// stopped or replaced (a start that retries would otherwise go on for good).
-    pub(crate) fn stop_bootstrap(&self) {
+    /// Ends the wait for a superuser made elsewhere: the app is stopping.
+    pub(crate) fn stop_waiting_for_setup(&self) {
         if let Some(watch) = self.setup_watch.lock().expect("setup watch lock").take() {
             watch.abort();
         }
+    }
+
+    /// Ends the start [`App::spawn_bootstrap`] began, if it is still running: the project was
+    /// stopped or replaced (a start that retries would otherwise go on for good).
+    pub(crate) fn stop_bootstrap(&self) {
         if let Some(task) = self
             .bootstrap_task
             .lock()
@@ -352,6 +356,8 @@ impl App {
         {
             task.abort();
         }
+        // (after the start, which could have begun one)
+        self.stop_waiting_for_setup();
     }
 
     /// Brings the app to `Setup` or `Ready`. Transient database errors are retried
@@ -544,14 +550,22 @@ impl App {
     fn watch_for_superuser(&self, pool: Pool, url: String) {
         let app = self.this.clone();
         let task = tokio::spawn(async move {
+            let mut failures = 0u32;
             loop {
                 tokio::time::sleep(SUPERUSER_LOOK_EVERY).await;
                 // (held only while it looks: a waiting app can be dropped)
                 let Some(app) = app.upgrade() else {
                     return;
                 };
-                if app.start_if_set_up(&pool, &url).await {
-                    return;
+                match app.start_if_set_up(&pool, &url).await {
+                    Ok(true) => return,
+                    Ok(false) => {}
+                    Err(error) => {
+                        if failures.is_multiple_of(REPORT_EVERY) {
+                            tracing::warn!(error = %format!("{error:#}"), "set up elsewhere, but not ready");
+                        }
+                        failures += 1;
+                    }
                 }
             }
         });
@@ -559,33 +573,29 @@ impl App {
     }
 
     /// Whether the app no longer waits to be set up, after starting it if it can be.
-    async fn start_if_set_up(&self, pool: &Pool, url: &str) -> bool {
+    async fn start_if_set_up(&self, pool: &Pool, url: &str) -> Result<bool> {
         // not while a setup request is being answered here
         let guard = self.setup_lock.lock().await;
         if !matches!(self.mode(), Mode::Setup(_)) {
-            return true;
+            return Ok(true);
         }
+        // (an error until the first start has made the table is no news)
         if !matches!(superusers::count(pool).await, Ok(count) if count > 0) {
-            return false;
+            return Ok(false);
         }
         let config = self.config().effective;
         let main = self.project.is_none();
-        let core = match Core::start_with(pool.clone(), url, &config, self.hooks.clone(), main)
-            .await
-        {
-            Ok(core) => core,
-            Err(error) => {
-                tracing::warn!(error = %format!("{error:#}"), "set up elsewhere, but not ready");
-                return false;
-            }
-        };
+        // the checks of a start: a newer version may have migrated the database meanwhile
+        let key = crate::secrets::from_config(&config)?;
+        prepare(pool, key.as_ref()).await?;
+        let core = Core::start_with(pool.clone(), url, &config, self.hooks.clone(), main).await?;
         self.set_mode(Mode::Starting {
             status: "starting".into(),
         });
         drop(guard);
         self.migrate_and_ready(core).await;
         tracing::info!("set up elsewhere: ready");
-        true
+        Ok(true)
     }
 
     fn enter_setup(&self, pool: Option<Pool>) {

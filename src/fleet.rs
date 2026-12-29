@@ -356,9 +356,9 @@ pub(crate) async fn restart(
         .restart(&name)
         .await
         .map_err(ApiError::internal)?;
-    app.projects
-        .restart_elsewhere(&name)
-        .await
-        .map_err(ApiError::internal)?;
+    // (it has restarted here: the others missing it doesn't undo that)
+    if let Err(err) = app.projects.restart_elsewhere(&name).await {
+        tracing::warn!(project = %name, error = %format!("{err:#}"), "couldn't tell the other instances to restart the project");
+    }
     Ok(axum::http::StatusCode::NO_CONTENT)
 }

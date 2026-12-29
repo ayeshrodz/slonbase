@@ -104,6 +104,8 @@ pub struct Projects {
     restarting: tokio::sync::Mutex<()>,
     /// Tells this instance's notices on [`CHANNEL`] from the others'.
     instance: String,
+    /// The projects another instance restarted that wait for their restart here.
+    queued: std::sync::Mutex<std::collections::HashSet<String>>,
     /// The app that restart is starting, with its project's name: not in the list yet, and
     /// stopped with its project all the same.
     pending: std::sync::Mutex<Option<(String, Arc<App>)>>,
@@ -298,9 +300,13 @@ fn restart_as_told(root: &Weak<App>, notice: &str) {
         return;
     }
     let name = name.to_string();
+    // one already waiting to restart it will read what this one would
+    if !app.projects.queue_restart(&name) {
+        return;
+    }
     // in a task of its own: a slow start mustn't hold up the next notice
     tokio::spawn(async move {
-        if let Err(err) = app.projects.restart(&name).await {
+        if let Err(err) = app.projects.restart_queued(&name).await {
             tracing::error!(project = %name, error = %format!("{err:#}"), "failed to restart a project");
         }
     });
@@ -322,7 +328,11 @@ async fn drop_database(
     let started = std::time::Instant::now();
     loop {
         match client.batch_execute(&statement).await {
-            Err(err) if may_not_end(&err) && started.elapsed() < DROP_WAIT => {
+            Err(err)
+                if may_not_end(&err)
+                    && started.elapsed() < DROP_WAIT
+                    && owns(client, database).await =>
+            {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
             done => return done,
@@ -332,6 +342,17 @@ async fn drop_database(
 
 fn may_not_end(err: &tokio_postgres::Error) -> bool {
     err.code() == Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+}
+
+/// Whether this role may drop the database at all: one that may not is refused the same way.
+async fn owns(client: &tokio_postgres::Client, database: &str) -> bool {
+    client
+        .query_one(
+            "SELECT pg_has_role(datdba, 'USAGE') FROM pg_database WHERE datname = $1",
+            &[&database],
+        )
+        .await
+        .is_ok_and(|row| row.get(0))
 }
 
 /// Who is connected to the database, to say with why it couldn't be dropped.
@@ -410,6 +431,7 @@ impl Projects {
             lock: tokio::sync::Mutex::new(()),
             restarting: tokio::sync::Mutex::new(()),
             instance: crate::ids::random_id(15),
+            queued: std::sync::Mutex::default(),
             pending: std::sync::Mutex::new(None),
             stopping: AtomicBool::new(false),
             restart_wait_ms: std::sync::atomic::AtomicU64::new(RESTART_WAIT_MS),
@@ -583,7 +605,28 @@ impl Projects {
     /// Restarts a project on this instance (its hooks changed, or a superuser asked): the new
     /// app takes over once it's ready, and requests in flight finish on the old one.
     pub async fn restart(&self, name: &str) -> anyhow::Result<()> {
-        let _restarting = self.restarting.lock().await;
+        let restarting = self.restarting.lock().await;
+        self.restart_holding(name, restarting).await
+    }
+
+    /// Whether no restart of the project was waiting already.
+    fn queue_restart(&self, name: &str) -> bool {
+        let mut queued = self.queued.lock().expect("queued lock");
+        queued.insert(name.to_string())
+    }
+
+    /// The restart [`Projects::queue_restart`] queued: once it begins, another can be.
+    async fn restart_queued(&self, name: &str) -> anyhow::Result<()> {
+        let restarting = self.restarting.lock().await;
+        self.queued.lock().expect("queued lock").remove(name);
+        self.restart_holding(name, restarting).await
+    }
+
+    async fn restart_holding(
+        &self,
+        name: &str,
+        _restarting: tokio::sync::MutexGuard<'_, ()>,
+    ) -> anyhow::Result<()> {
         let guard = self.lock.lock().await;
         let root = self
             .root
@@ -1129,7 +1172,7 @@ impl Projects {
             }
             let dropped = drop_database(&client, &database).await;
             if let Err(err) = dropped {
-                let connected = if may_not_end(&err) {
+                let connected = if may_not_end(&err) && owns(&client, &database).await {
                     connected_to(&client, &database).await
                 } else {
                     String::new()

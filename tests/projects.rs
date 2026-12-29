@@ -2581,6 +2581,8 @@ async fn delete_waits_for_a_connection_it_may_not_end() {
     assert_eq!(status, StatusCode::OK, "{res}");
     closing.await.unwrap();
     assert!(!database_exists(&tdb, &database).await);
-    admin_exec(&tdb.admin_url, &format!("DROP OWNED BY {main_role}")).await;
+    let admin_url = tdb.admin_url.clone();
+    admin_exec(&admin_url, &format!("DROP OWNED BY {main_role}")).await;
     tdb.drop_db().await;
+    admin_exec(&admin_url, &format!("DROP ROLE IF EXISTS {main_role}")).await;
 }

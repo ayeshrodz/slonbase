@@ -13,6 +13,12 @@ use slonbase::app::App;
 const OWNER: (&str, &str) = ("owner@example.com", "owner-password-1");
 const BLOG_OWNER: (&str, &str) = ("blog@example.com", "blog-password-1");
 
+/// The project's database is named after the server's, and isn't dropped with it.
+async fn drop_project_database(tdb: &TestDb) {
+    let drop = format!("DROP DATABASE IF EXISTS {}_blog WITH (FORCE)", tdb.name);
+    admin_exec(&tdb.admin_url, &drop).await;
+}
+
 async fn server(tdb: &TestDb) -> (Arc<App>, tempfile::TempDir) {
     let (dir, config) = temp_config();
     let projects = dir.path().join("projects");
@@ -113,6 +119,7 @@ async fn a_server_with_a_project_is_rebuilt_from_its_backups() {
     send(&old, &blog, "POST", "/p/blog/api/backups", name).await;
     let main_zip = std::fs::read(old_dir.path().join("backups/kept.zip")).unwrap();
     let blog_zip = std::fs::read(old_dir.path().join("projects/blog/backups/kept.zip")).unwrap();
+    drop_project_database(&old_db).await;
     old_db.drop_db().await;
 
     // a new server on an empty database
@@ -144,5 +151,6 @@ async fn a_server_with_a_project_is_rebuilt_from_its_backups() {
     upload_and_restore(&new, &auth, "/p/blog", &blog_zip).await;
     let blog = sign_in(&new, "/p/blog", BLOG_OWNER).await;
     assert_eq!(title_in(&new, &blog, "/p/blog").await, "of the blog");
+    drop_project_database(&new_db).await;
     new_db.drop_db().await;
 }

@@ -249,20 +249,24 @@ PostgreSQL you need:
   [database on another server](#databases-on-other-servers) (`GET /api/projects` shows it);
 - the server's configuration, with the [encryption key](configuration.md#encrypting-the-settings)
   if the settings are encrypted, and the identity file if backups are encrypted for an offline key;
-- the hooks and migrations directories, the server's and each project's, which backups don't hold.
+- the hooks and migrations directories, the server's and each project's, which backups don't hold;
+- the buckets of those that keep files in S3, as backups don't hold those files.
 
 Then:
 
-1. Install slonbase on the empty database, put the hooks and migrations back, and set up the
-   first superuser (any one: the backup's superusers replace it).
+1. Install slonbase on the empty database, without the hooks and migrations for now, and set up
+   the first superuser (any one: the backup's superusers replace it).
 2. Upload the main installation's backup on the dashboard's Backups page and restore it. Sign in
    again with one of its superusers.
 3. Create each project again with its old name (the first superuser you give it is replaced
    too), and set its host names.
 4. In each project's dashboard (`/p/<name>/_/`), upload its backup and restore it.
+5. Put the hooks and migrations directories back and restart. Put back before, a migration would
+   run on an empty database, which can fail and leave the installation unable to start.
 
-A project whose database is on another server that wasn't lost needs no restore: connect the
-database again. Work that was waiting in the job queue, the history of runs and the logs are in
+A project whose database is on another server that wasn't lost keeps its records: connect the
+database again. Its files, unless they are in S3, were on the lost server all the same: copy the
+`storage/` folder of its backup into `<projects.path>/<name>/storage/`. Work that was waiting in the job queue, the history of runs and the logs are in
 no backup.
 
 ## Command line
