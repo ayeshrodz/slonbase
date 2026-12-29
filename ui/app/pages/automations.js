@@ -374,6 +374,7 @@ function AutomationEditor({ job, copyOf, onClose, onDone }) {
       stale = true;
       clearTimeout(t);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the signature stands for the form body() reads
   }, [signature]);
   // what would be lost by closing: the form as it differs from how it opened
   const form = JSON.stringify([signature, enabled, rotateNotice]);
@@ -653,6 +654,7 @@ function TemplateEditor({ template, onClose, onDone }) {
       stale = true;
       clearTimeout(t);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- data() reads only the sample
   }, [subject, body, sample]);
   const payload = () => ({ name, description, subject, body, sample: data() === null ? sample : data() });
   const submit = async (e) => {

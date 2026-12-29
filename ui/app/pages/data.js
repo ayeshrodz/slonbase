@@ -28,7 +28,7 @@ function storedGroups() {
   try {
     const stored = JSON.parse(localStorage.getItem(GROUPS_KEY) || "null");
     if (stored && typeof stored === "object") return { ...ALL_CLOSED, ...stored };
-  } catch (_) {}
+  } catch {}
   return { ...ALL_CLOSED };
 }
 
@@ -45,7 +45,7 @@ export function CollectionTree({ active, onNavigate }) {
     setClosed(next);
     try {
       localStorage.setItem(GROUPS_KEY, JSON.stringify(next));
-    } catch (_) {}
+    } catch {}
   };
   // opening a collection (from a card, a link, the palette) shows where it is
   useEffect(() => {
@@ -53,6 +53,7 @@ export function CollectionTree({ active, onNavigate }) {
     if (!open) return;
     const group = open.system ? "system" : open.type === "auth" ? "auth" : "general";
     setClosed((now) => (now[group] ? { ...now, [group]: false } : now));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only on opening another collection, so a group closed by hand stays closed
   }, [active, collections.length]);
   return html`<div class="tree" aria-label="Collections">
     <div class="tree-head side-label">
@@ -446,6 +447,7 @@ function CollectionView({ collection, tab, recordId }) {
     started.current = collection.updated;
     setDraft(clone(collection));
     setErrors({});
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the stored collection changes: a new object alone keeps the draft
   }, [collection.updated]);
   const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(collection), [draft, collection]);
   // the draft lasts as long as this collection is shown (one deleted meanwhile has none)
@@ -516,7 +518,7 @@ function CollectionView({ collection, tab, recordId }) {
       setDraft(clone(stored));
       upsertCollection(stored);
       if (stored.name !== collection.name) navigate(`/data/${enc(stored.name)}/${active}`, true);
-    } catch (_) {
+    } catch {
     } finally {
       setDiscarding(false);
     }
@@ -531,7 +533,8 @@ function CollectionView({ collection, tab, recordId }) {
     };
     window.addEventListener("keydown", fn);
     return () => window.removeEventListener("keydown", fn);
-  }, [dirty, draft]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- save() is new on every render; what it reads is listed
+  }, [dirty, draft, active]);
 
   const props = { draft, setDraft, collection, errors };
   return html`<div class="enter" key=${collection.id}>
@@ -583,6 +586,7 @@ export function DataWorkspace({ collection: name, tab, record }) {
   }, [query.new]);
   useEffect(() => {
     if (!loaded) loadCollections().catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, as the workspace opens
   }, []);
 
   const collection = name && collections.find((c) => c.name === name || c.id === name);

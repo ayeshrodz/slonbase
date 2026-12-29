@@ -337,6 +337,7 @@ export function AppUsers() {
         .then((r) => setCounts((x) => ({ ...x, [c.name]: r.totalItems })))
         .catch(() => {});
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- counted again only when collections come or go (the list is new on every render)
   }, [collections.length]);
   const redirect = (branding.get().appURL || location.origin + BASE).replace(/\/$/, "") + "/api/oauth2-redirect";
   return html`<div class="stack loose">

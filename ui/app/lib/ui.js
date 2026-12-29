@@ -178,10 +178,11 @@ export function Segmented({ value, onChange, options }) {
 export function Tabs({ tabs, active, onChange }) {
   const ref = useRef();
   const [ink, setInk] = useState(null);
+  const ids = tabs.map((t) => t.id).join();
   useLayoutEffect(() => {
     const el = ref.current && ref.current.querySelector(".on");
     if (el) setInk({ left: el.offsetLeft + 8, width: el.offsetWidth - 16 });
-  }, [active, tabs.map((t) => t.id).join()]);
+  }, [active, ids]);
   return html`<div class="tabs" ref=${ref} role="tablist">
     ${tabs.map(
       (t) => html`<button
@@ -289,6 +290,7 @@ export function useAutofocus(ref) {
   useEffect(() => {
     const el = ref.current && ref.current.querySelector("[autofocus]");
     if (el) setTimeout(() => ref.current?.contains(document.activeElement) || el.focus(), 30);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, as it opens
   }, []);
 }
 
@@ -333,7 +335,7 @@ export function Modal({ onClose, size = "", children, dismissable = true, confir
     };
     window.addEventListener("keydown", fn);
     return () => window.removeEventListener("keydown", fn);
-  }, [dismissable]);
+  }, [dismissable, self]);
   useEffect(() => {
     openModals.push(self);
     document.body.style.overflow = "hidden";
@@ -341,7 +343,7 @@ export function Modal({ onClose, size = "", children, dismissable = true, confir
       openModals.splice(openModals.indexOf(self), 1);
       if (!openModals.length) document.body.style.overflow = "";
     };
-  }, []);
+  }, [self]);
   return html`<${Portal}>
     <div
       class=${cx("backdrop", { closing, "at-side": size === "drawer" })}

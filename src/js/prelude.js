@@ -108,7 +108,7 @@
         if (a instanceof Error) return String(a);
         try {
           return JSON.stringify(a);
-        } catch (_) {
+        } catch {
           return String(a);
         }
       })
@@ -142,7 +142,7 @@
         try {
           const parsed = JSON.parse(v);
           if (Array.isArray(parsed) && parsed.every((x) => typeof x === "string")) list = parsed;
-        } catch (_) {}
+        } catch {}
       }
     }
     return list.filter((x, i) => x !== "" && list.indexOf(x) === i);
@@ -313,7 +313,7 @@
       let c = null;
       try {
         c = this.collection();
-      } catch (_) {}
+      } catch {}
       const field = ((c && c.fields) || []).find((f) => f.name === key);
       if (!field || (field.type !== "date" && field.type !== "autodate")) return value;
       return Number.isNaN(value.getTime()) ? "" : value.toISOString().replace("T", " ");
@@ -325,7 +325,7 @@
       let c = null;
       try {
         c = this.collection();
-      } catch (_) {
+      } catch {
         return null;
       }
       for (const f of (c && c.fields) || []) {
@@ -503,7 +503,7 @@
       return this;
     }
     // custom keys set on a record are always exported (PocketBase needs this for them)
-    withCustomData(_state) {
+    withCustomData() {
       return this;
     }
     ignoreEmailVisibility(state) {
@@ -1318,7 +1318,7 @@
       let json = null;
       try {
         json = res.raw === "" ? null : JSON.parse(res.raw);
-      } catch (_) {}
+      } catch {}
       return { statusCode: res.statusCode, headers: res.headers, raw: res.raw, body: res.raw, json };
     },
   };
@@ -1453,13 +1453,13 @@
             try {
               call("fsStat", candidate);
               next.push(candidate);
-            } catch (_) {}
+            } catch {}
             continue;
           }
           let entries;
           try {
             entries = call("fsList", base === "" ? "." : base);
-          } catch (_) {
+          } catch {
             continue;
           }
           const re = globRegex(part);
@@ -1518,7 +1518,7 @@
     }
     try {
       return decodeURIComponent(escape(latin1));
-    } catch (_) {
+    } catch {
       return latin1; // not UTF-8
     }
   }
@@ -1604,7 +1604,7 @@
       let stat;
       try {
         stat = call("fsStat", path, root);
-      } catch (_) {
+      } catch {
         throw new NotFoundError("The requested resource wasn't found.");
       }
       if (stat.isDir) throw new NotFoundError("The requested resource wasn't found.");
@@ -2104,11 +2104,7 @@
     onRecordAfterDeleteError: "recordAfterDeleteError",
   };
   // onModel*: records (tags are collection names) and collections (the "_collections" tag)
-  for (const [action, Action] of [
-    ["create", "Create"],
-    ["update", "Update"],
-    ["delete", "Delete"],
-  ]) {
+  for (const Action of ["Create", "Update", "Delete"]) {
     for (const [suffix, pick] of [
       ["", (kind) => kind],
       ["Execute", (kind) => kind + "Execute"],

@@ -1,5 +1,8 @@
 # Dashboard checks
 
+`npm run lint` checks the JavaScript without a server or a browser (see "JavaScript check" in
+[CONTRIBUTING.md](../../CONTRIBUTING.md#javascript-check)).
+
 `run.sh` starts a fresh slonbase, seeds a small fixed data set and runs `check.mjs` on the
 dashboard's main screens (sign-in, overview, records, a record in the editor, schema, API rules,
 settings), in light and dark:

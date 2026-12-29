@@ -17,7 +17,7 @@ export function useUnsaved(dirty, leaves = () => false) {
   useLayoutEffect(() => {
     holders.add(holder);
     return () => holders.delete(holder);
-  }, []);
+  }, [holder]);
   return holder;
 }
 
