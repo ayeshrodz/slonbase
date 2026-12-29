@@ -574,3 +574,36 @@ async fn a_start_remakes_a_map_index_of_a_materialized_view() {
     drop(client);
     tdb.drop_db().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_number_compared_with_a_formatted_text_is_answered() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, _dir) =
+        ready_app_configured(&tdb, Default::default(), |o| o.sql_console = Some(true)).await;
+    items(&app, &token, "").await;
+    add(&app, json!({ "name": "one", "size": 3000 })).await;
+    let view = json!({
+        "name": "seen", "type": "view", "listRule": "",
+        "viewQuery": "SELECT id, name, size, code FROM items",
+    });
+    let (status, res) = admin(&app, &token, "POST", "/api/collections", Some(view)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    // a view's text, and any read after a case-insensitive field, may have a collation of its own
+    for (collection, filter, found) in [
+        ("seen", "size > strftime('%Y', 'now')", 1),
+        ("seen", "size < strftime('%Y', '2026-01-01')", 0),
+        ("seen", "strftime('%Y', @now) < size", 1),
+        ("seen", "size < strftime('%q', 0)", 0),
+        ("items", "code != 'x' && size > strftime('%Y', 'now')", 1),
+    ] {
+        let filter_query = encode(filter);
+        let uri = format!("/api/collections/{collection}/records?filter={filter_query}");
+        let (status, res) = guest(&app, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{collection} {filter}: {res}");
+        assert_eq!(res["totalItems"], found, "{collection} {filter}: {res}");
+    }
+    tdb.drop_db().await;
+}
