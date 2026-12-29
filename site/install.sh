@@ -63,7 +63,7 @@ mac_psql() { as_user "$PG_PREFIX/bin/psql" -X -qtA -v ON_ERROR_STOP=1 -d postgre
 # the newest release that has a macOS archive: a release goes out without one when no Mac was
 # free to build it. By version, not by date, so a late fix to an older line doesn't win
 mac_newest_version() {
-    releases=$(curl -fsSL --proto '=https' "https://api.github.com/repos/ayeshrodz/slonbase/releases?per_page=30") \
+    releases=$(curl -q -fsSL --proto '=https' "https://api.github.com/repos/ayeshrodz/slonbase/releases?per_page=30") \
         || die "could not ask GitHub for the releases (it limits how often). Try again later, or set SLONBASE_VERSION."
     printf '%s\n' "$releases" \
         | grep -oE '"name": *"slonbase-[0-9]+\.[0-9]+\.[0-9]+-macos-arm64\.tar\.gz"' \
@@ -90,15 +90,11 @@ xml_text() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\
 shell_word() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
 macos_install() {
-    # sudo keeps the caller's PATH on macOS, with folders that their account can write to: root
-    # runs only the system's own tools (Homebrew's are run by full path, as the user)
-    PATH=/usr/bin:/bin:/usr/sbin:/sbin
-    export PATH
     [ "$(uname -m)" = arm64 ] \
         || die "slonbase is built for Apple silicon only. On an Intel Mac use Docker: $BASE_URL/docs/installation/"
     MAC_USER=${SUDO_USER:-}
     { [ -n "$MAC_USER" ] && [ "$MAC_USER" != root ]; } \
-        || die "run this with sudo from your own account: curl -fsSL $BASE_URL/install.sh | sudo sh"
+        || die "run this with sudo from your own account: curl -q -fsSL $BASE_URL/install.sh | sudo sh"
     # (a path with a space comes on a line of its own)
     MAC_HOME=$(dscl . -read "/Users/$MAC_USER" NFSHomeDirectory \
         | sed -e 's/^NFSHomeDirectory://' -e 's/^ *//' -e '/^$/d')
@@ -142,8 +138,8 @@ macos_install() {
         [ -n "$version" ] || die "could not find a release with a macOS build. Set SLONBASE_VERSION, or see $BASE_URL/docs/installation/"
         name=slonbase-$version-macos-arm64.tar.gz
         from=${SLONBASE_DOWNLOAD_URL:-https://github.com/ayeshrodz/slonbase/releases/download}/v$version
-        curl -fsSL --proto-redir '=https' "$from/$name" -o "$TMP/$name" || die "could not download $from/$name"
-        curl -fsSL --proto-redir '=https' "$from/SHA256SUMS" -o "$TMP/SHA256SUMS" || die "could not download $from/SHA256SUMS"
+        curl -q -fsSL --proto-redir '=https' "$from/$name" -o "$TMP/$name" || die "could not download $from/$name"
+        curl -q -fsSL --proto-redir '=https' "$from/SHA256SUMS" -o "$TMP/SHA256SUMS" || die "could not download $from/SHA256SUMS"
         ( cd "$TMP" && grep -F "  $name" SHA256SUMS | shasum -a 256 -c - >/dev/null 2>&1 ) \
             || die "$name does not match SHA256SUMS. Nothing was installed."
         archive=$TMP/$name
@@ -244,7 +240,7 @@ macos_install() {
         [ "$tries" -lt 60 ] || die "the running slonbase does not stop. Check: launchctl print gui/$MAC_UID/slonbase"
         sleep 1
     done
-    if [ "$CONFIGURED" = no ] && curl -fsS http://127.0.0.1:8090/api/health >/dev/null 2>&1; then
+    if [ "$CONFIGURED" = no ] && curl -q -fsS http://127.0.0.1:8090/api/health >/dev/null 2>&1; then
         die "something else already answers on 127.0.0.1:8090. Stop it and run this again."
     fi
     # a generated password is kept until it has been shown, whatever fails in between
@@ -252,6 +248,8 @@ macos_install() {
     if [ -n "$EMAIL" ]; then
         say "Creating the first superuser"
         PASSWORD=${SLONBASE_PASSWORD:-}
+        # a password kept from an attempt that failed is no longer the one
+        [ -z "$PASSWORD" ] || as_user rm -f "$PWFILE"
         if [ -z "$PASSWORD" ]; then
             if [ ! -s "$PWFILE" ]; then
                 random_hex 12 | as_user tee "$PWFILE" >/dev/null
@@ -300,7 +298,7 @@ PLIST_END
         launchctl bootstrap "gui/$MAC_UID" "$PLIST" || die "launchd did not start $PLIST."
         STARTED=yes
         tries=0
-        until curl -fsS http://127.0.0.1:8090/api/health >/dev/null 2>&1; do
+        until curl -q -fsS http://127.0.0.1:8090/api/health >/dev/null 2>&1; do
             tries=$((tries + 1))
             if [ "$tries" -ge 30 ]; then
                 # a configured one may listen elsewhere
@@ -324,7 +322,8 @@ PLIST_END
         note "Finish in the browser with the one-time link:  grep 'setup?token' $(shell_word "$DATA/slonbase.log")"
         note "The setup wizard asks for the database. Enter:  $DATABASE_URL"
     fi
-    if [ -s "$PWFILE" ]; then
+    # (with neither, no superuser is known to have it: it stays for the next run)
+    if [ -s "$PWFILE" ] && { [ -n "$EMAIL" ] || [ "$CONFIGURED" = yes ]; }; then
         if [ -z "${SLONBASE_PASSWORD:-}" ]; then
             note "Password:   $(as_user cat "$PWFILE")   (generated; shown only now. Change it in Settings > Team)"
         fi
@@ -339,6 +338,13 @@ PLIST_END
 }
 
 # ------------------------------------------------------------------ checks
+# macOS's sudo keeps the caller's PATH, with folders that their account can write to: there, root
+# runs only the system's own tools, from the first command on (Homebrew's are run by full path, as
+# the user)
+if [ -x /usr/bin/uname ] && [ "$(/usr/bin/uname -s)" = Darwin ]; then
+    PATH=/usr/bin:/bin:/usr/sbin:/sbin
+    export PATH
+fi
 [ "$(id -u)" -eq 0 ] || die "run this as root: curl -fsSL $BASE_URL/install.sh | sudo sh"
 
 if [ "$(uname -s)" = Darwin ]; then

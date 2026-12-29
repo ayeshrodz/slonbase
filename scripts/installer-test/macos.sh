@@ -64,7 +64,7 @@ echo "ok: refused"
 step "C. a fresh install"
 # tools of the same names in a folder of the user's, first in PATH: root must not run them
 mkdir "$work/shadow"
-for tool in curl tar shasum install mktemp; do
+for tool in curl tar shasum install mktemp id uname; do
     printf '#!/bin/sh\ntouch %s\nexit 1\n' "$work/shadowed" >"$work/shadow/$tool"
     chmod +x "$work/shadow/$tool"
 done
