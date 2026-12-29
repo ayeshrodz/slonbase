@@ -61,15 +61,21 @@ as_user() { # as_user <command...>
 mac_psql() { as_user "$PG_PREFIX/bin/psql" -X -qtA -v ON_ERROR_STOP=1 -d postgres "$@"; }
 
 # the newest release that has a macOS archive: a release goes out without one when no Mac was
-# free to build it. By version, not by date, so a late fix to an older line doesn't win
+# free to build it. By version, not by date, so a late fix to an older line doesn't win. From the
+# releases' feed and checksum lists, not the API, which allows few requests from one address
 mac_newest_version() {
-    releases=$(curl -q -fsSL --proto '=https' "https://api.github.com/repos/ayeshrodz/slonbase/releases?per_page=30") \
-        || die "could not ask GitHub for the releases (it limits how often). Try again later, or set SLONBASE_VERSION."
-    printf '%s\n' "$releases" \
-        | grep -oE '"name": *"slonbase-[0-9]+\.[0-9]+\.[0-9]+-macos-arm64\.tar\.gz"' \
-        | sed -E 's/.*slonbase-([0-9.]+)-macos.*/\1/' \
-        | sort -t. -k1,1n -k2,2n -k3,3n \
-        | tail -n 1
+    feed=$(curl -q -fsSL --proto '=https' https://github.com/ayeshrodz/slonbase/releases.atom) \
+        || die "could not read the list of releases from GitHub. Try again, or set SLONBASE_VERSION."
+    for v in $(printf '%s\n' "$feed" \
+        | grep -oE 'releases/tag/v[0-9]+\.[0-9]+\.[0-9]+"' \
+        | sed -E 's|.*/v([0-9.]+)"|\1|' \
+        | sort -u -t. -k1,1nr -k2,2nr -k3,3nr); do
+        if curl -q -fsSL --proto '=https' "https://github.com/ayeshrodz/slonbase/releases/download/v$v/SHA256SUMS" 2>/dev/null \
+            | grep -q "  slonbase-$v-macos-arm64\.tar\.gz\$"; then
+            printf '%s\n' "$v"
+            return 0
+        fi
+    done
 }
 
 older_than() { # older_than <version> <version>
