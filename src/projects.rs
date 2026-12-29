@@ -21,12 +21,12 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use crate::app::LoadError;
-use crate::app::{App, MigrationFailed, Mode};
+use crate::app::{App, Mode};
 use crate::auth::RequestAuth;
 use crate::collections::schema::email_key;
 use crate::config::Loaded;
 use crate::core::Core;
-use crate::error::ApiError;
+use crate::error::{ApiError, MigrationFailed};
 use crate::filter::compile::quote_ident;
 use crate::superusers::FieldErrors;
 

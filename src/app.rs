@@ -528,7 +528,7 @@ impl App {
         let core = Core::start_with(pool, &url, &config, self.hooks.clone(), false).await?;
         if let Err(err) = self.migrate(&core).await {
             core.realtime.stop_listening();
-            return Err(MigrationFailed(format!("{err:#}")).into());
+            return Err(err);
         }
         self.started_ok.send_replace(true);
         core.hooks.ready(&core).await;
@@ -644,11 +644,6 @@ struct SetupWatch {
     task: Option<tokio::task::AbortHandle>,
     stopped: bool,
 }
-
-/// What [`App::start_once`] says of a migration that failed.
-#[derive(Debug, thiserror::Error)]
-#[error("a migration failed: {0}")]
-pub(crate) struct MigrationFailed(String);
 
 /// Checks the server, applies migrations and reports whether a superuser exists.
 pub(crate) async fn prepare(pool: &Pool, key: Option<&crate::secrets::SecretsKey>) -> Result<bool> {

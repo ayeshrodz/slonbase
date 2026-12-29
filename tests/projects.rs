@@ -2617,6 +2617,13 @@ async fn a_migration_that_fails_is_the_answer_to_a_create() {
     assert!(message.contains("1_missing.js"), "{message}");
     assert!(!database_exists(&tdb, &format!("{}_blog", tdb.name)).await);
 
+    // migrations that can't be read are the server's trouble, not one migration's
+    let news = dir.path().join("projects").join("news");
+    std::fs::create_dir_all(&news).unwrap();
+    std::fs::write(news.join("migrations"), "not a directory").unwrap();
+    let (status, res) = request(&app, "POST", "/api/projects", &admin, Some(create("news"))).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{res}");
+
     let (status, res) = request(&app, "POST", "/api/projects", &admin, Some(create("shop"))).await;
     assert_eq!(status, StatusCode::OK, "{res}");
     let (status, _) = request(

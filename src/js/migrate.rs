@@ -1025,7 +1025,14 @@ async fn run_one(
     drop(tx);
     conclude(core, &ctx, effects, worker, outcome)
         .await
-        .map_err(|err| anyhow::anyhow!("migration {name} failed: {}", err.message))?;
+        .map_err(|err| {
+            let failed = format!("migration {name} failed: {}", err.message);
+            if err.status.is_client_error() {
+                anyhow::Error::new(crate::error::MigrationFailed(failed))
+            } else {
+                anyhow::anyhow!(failed)
+            }
+        })?;
     Ok(true)
 }
 
