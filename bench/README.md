@@ -329,6 +329,26 @@ Settings: `BENCH_RUNS` (3), `BENCH_DURATION` (10s), `BENCH_WARMUP` (2s), `BENCH_
 (`<name>.json` with the medians and the footprint, `<name>.raw.jsonl` with every run). The
 runs behind the 2.2 tables are kept in [`published/2.2.0/`](published/2.2.0).
 
+## The paths a release may change
+
+`paths.mjs` times work that `run.sh` doesn't reach, on one slonbase process and a database it creates
+and drops, so that a change under the surface has figures from before and after: updating one field
+of a record with 40 (one client), creating without and with a hook, an expand over three relations,
+a list with an enrich hook (32 clients each), deleting a record 100 others refer to, 30 thumbnails
+made and served again, and an automation that changes 1,000 records.
+
+```sh
+cd bench
+ADMIN_DATABASE_URL=... SLONBASE_BIN=../target/release/slonbase PG_PIDS="$(pgrep -x postgres)" node paths.mjs
+PATHS_BASELINE=published/2.8.5-paths/paths.json ADMIN_DATABASE_URL=... SLONBASE_BIN=... node paths.mjs
+```
+
+It needs what `compare.sh` needs for slonbase (below, [running the comparison](#running-the-comparison)):
+a quiet machine, `hey`, and a role that may create databases. The settings `BENCH_RUNS`,
+`BENCH_DURATION`, `BENCH_WARMUP`, `SERVER_CPUS`, `LOAD_CPUS` and `HEY_BIN` are those of `run.sh`.
+Results go to `results/paths.json`. The baseline of 2.8.5 is in
+[`published/2.8.5-paths/`](published/2.8.5-paths/); compare only runs made on the same machine.
+
 ## Footprint of projects, cascades and batches
 
 `footprint.mjs` and `cascade.mjs` measure one slonbase process (a release build) on a database they
