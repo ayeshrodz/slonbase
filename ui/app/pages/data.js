@@ -53,7 +53,7 @@ export function CollectionTree({ active, onNavigate }) {
     if (!open) return;
     const group = open.system ? "system" : open.type === "auth" ? "auth" : "general";
     setClosed((now) => (now[group] ? { ...now, [group]: false } : now));
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- only on opening another collection, so a group closed by hand stays closed
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when another collection is opened or one comes or goes, not when a group is closed by hand
   }, [active, collections.length]);
   return html`<div class="tree" aria-label="Collections">
     <div class="tree-head side-label">
@@ -534,7 +534,7 @@ function CollectionView({ collection, tab, recordId }) {
     window.addEventListener("keydown", fn);
     return () => window.removeEventListener("keydown", fn);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- save() is new on every render; what it reads is listed
-  }, [dirty, draft, active]);
+  }, [dirty, draft, collection, active]);
 
   const props = { draft, setDraft, collection, errors };
   return html`<div class="enter" key=${collection.id}>

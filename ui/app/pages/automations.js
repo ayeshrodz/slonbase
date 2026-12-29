@@ -374,7 +374,7 @@ function AutomationEditor({ job, copyOf, onClose, onDone }) {
       stale = true;
       clearTimeout(t);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the signature stands for the form body() reads
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the signature stands for what the check reads of body(); "enabled" and the like don't change its answer
   }, [signature]);
   // what would be lost by closing: the form as it differs from how it opened
   const form = JSON.stringify([signature, enabled, rotateNotice]);
