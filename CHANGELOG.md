@@ -8,6 +8,8 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+## [2.8.6] - 2026-12-29
+
 ### Security
 
 - **A stored value fails no request.** A value that only looks like a number, such as `"1e999"` or
@@ -4049,7 +4051,8 @@ The first release: a PocketBase-compatible backend on PostgreSQL.
   PocketBase 0.40.5 in CI.
 - Benchmarks against PocketBase are in [bench/README.md](https://github.com/ayeshrodz/slonbase/blob/main/bench/README.md).
 
-[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.8.5...HEAD
+[Unreleased]: https://github.com/ayeshrodz/slonbase/compare/v2.8.6...HEAD
+[2.8.6]: https://github.com/ayeshrodz/slonbase/compare/v2.8.5...v2.8.6
 [2.8.5]: https://github.com/ayeshrodz/slonbase/compare/v2.8.4...v2.8.5
 [2.8.4]: https://github.com/ayeshrodz/slonbase/compare/v2.8.3...v2.8.4
 [2.8.3]: https://github.com/ayeshrodz/slonbase/compare/v2.8.2...v2.8.3
