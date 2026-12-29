@@ -584,6 +584,7 @@ jobs:
     name: random input
     needs: build
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:17-alpine

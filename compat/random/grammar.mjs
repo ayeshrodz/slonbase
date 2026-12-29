@@ -161,5 +161,15 @@ export function body(r, ids) {
   return out;
 }
 
+/** A record body that is accepted. */
+export const plain = (r, ids) => ({
+  text: r.pick(["a", "b", "é✓𝄞"]),
+  num: Math.floor(r.next() * 100),
+  day: r.pick(["2026-01-01", "2027-06-30 12:00:00.000Z", ""]),
+  doc: { a: { b: r.pick([1, "1e999"]) } },
+  rel: r.pick(ids),
+  spot: { lon: r.next() * 180, lat: r.next() * 90 },
+});
+
 /** Many points too close to 0 to measure, which a map index once couldn't hold. */
 export const tiny = (i) => ({ text: `tiny ${i}`, num: i, spot: { lon: (i + 1) * 1e-300, lat: (i + 1) * 1e-300 } });

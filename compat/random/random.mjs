@@ -13,7 +13,10 @@ const EMAIL = process.env.COMPAT_EMAIL || "admin@example.com";
 const PASSWORD = process.env.COMPAT_PASSWORD || "admin-password-1";
 const r = g.random(seed);
 
+console.log(`seed ${seed}, ${requests} requests`);
 const failures = [];
+const accepted = { lists: 0, creates: 0, updates: 0, batches: 0 };
+let slowStatements = 0;
 const statuses = {};
 const tokens = { guest: undefined };
 
@@ -34,6 +37,7 @@ async function send(who, method, path, body) {
   statuses[status] = (statuses[status] || 0) + 1;
   // (a statement stopped for taking too long is the server's limit at work)
   const slow = status === 503 && /took too long|timed? ?out/i.test(json?.message ?? "");
+  if (slow) slowStatements++;
   if (status >= 500 && !slow) failures.push({ status, who, method, path, body });
   return { status, json };
 }
@@ -79,13 +83,18 @@ for (let i = 0; i < 4; i++) {
 const written = [];
 const create = async (who, body) => {
   const res = await send(who, "POST", records, body);
-  if (res.status === 200) written.push(res.json.id);
+  if (res.status === 200) {
+    written.push(res.json.id);
+    accepted.creates++;
+  }
   return res;
 };
 for (let i = 0; i < 300; i++) await create("superuser", g.tiny(i));
 for (let i = 0; i < 500; i++) await create(anyone(), g.body(r, ids));
 // (a failure is counted and the run goes on)
 await create("superuser", { text: "after the tiny points", spot: { lon: 10, lat: 20 } });
+// (so that what reads the stored view finds records)
+await must("POST", "/api/collections/kept/refresh");
 
 for (const { who, path } of early) {
   const res = await send(who, "GET", path);
@@ -111,23 +120,30 @@ const read = async () => {
   }
   const who = anyone();
   const res = await send(who, "GET", list(collection, query));
+  if (res.status === 200) accepted.lists++;
   if (res.status === 200 && res.json.cursor) await send(who, "GET", list(collection, { ...query, cursor: res.json.cursor }));
 };
 
 const write = async () => {
   const who = anyone();
-  const body = g.body(r, ids);
+  const body = r.chance(0.3) ? g.plain(r, ids) : g.body(r, ids);
   const id = written.length ? r.pick(written) : "missingrecordid1";
   const p = r.next();
   if (p < 0.4) return create(who, body);
-  if (p < 0.65) return send(who, "PATCH", `${records}/${id}`, body);
+  if (p < 0.65) {
+    const res = await send(who, "PATCH", `${records}/${id}`, body);
+    if (res.status === 200) accepted.updates++;
+    return res;
+  }
   if (p < 0.72) return send(who, "DELETE", `${records}/${id}`);
   if (p < 0.82) return send(who, "PUT", records, { ...body, id });
-  const requests = [
+  const batch = [
     { method: "POST", url: records, body },
-    { method: "PATCH", url: `${records}/${id}`, body: g.body(r, ids) },
+    { method: "PATCH", url: `${records}/${id}`, body: r.chance(0.5) ? g.plain(r, ids) : g.body(r, ids) },
   ];
-  return send(who, "POST", "/api/batch", { requests });
+  const res = await send(who, "POST", "/api/batch", { requests: batch });
+  if (res.status === 200) accepted.batches++;
+  return res;
 };
 
 /** A random API rule, then requests it has to decide. */
@@ -149,16 +165,27 @@ for (let i = 0; i < requests; i++) {
 // ---------------------------------------------------------------------------
 // what was stored survives a change of types, a refresh, and a backup and restore
 
-for (const [name, type] of [["text", "number"], ["num", "text"], ["day", "text"], ["doc", "text"]]) {
+// (fields no view reads; a type changes by a new field taking the old one's name)
+for (const [name, type] of [["mail", "number"], ["rich", "bool"], ["one", "text"], ["doc", "text"]]) {
   const current = await must("GET", "/api/collections/things");
-  const fields = current.fields.map((f) => (f.name === name ? { name, type, id: f.id } : f));
-  // (a refusal is an answer; a failure is counted by `send`)
-  await send("superuser", "PATCH", "/api/collections/things", { fields, indexes: [] });
+  const fields = current.fields.map((f) => (f.name === name ? { name, type } : f));
+  await must("PATCH", "/api/collections/things", { fields, indexes: [] });
   for (let i = 0; i < 50; i++) await read();
 }
-await send("superuser", "POST", "/api/collections/kept/refresh");
+await must("POST", "/api/collections/kept/refresh");
 
+const stored = async () => {
+  const out = [];
+  for (const collection of ["things", "others", "kept"]) {
+    const page = await must("GET", list(collection, { sort: "id", perPage: "200" }));
+    out.push({ collection, total: page.totalItems, items: page.items });
+  }
+  return JSON.stringify(out);
+};
+const before = await stored();
 await must("POST", "/api/backups", { name: "random.zip" });
+// (gone unless the restore brings it back)
+await must("DELETE", `${records}/${written[0]}`).catch(() => {});
 await must("POST", "/api/backups/random.zip/restore");
 let back = false;
 for (let i = 0; i < 600 && !back; i++) {
@@ -168,9 +195,19 @@ for (let i = 0; i < 600 && !back; i++) {
 }
 if (!back) failures.push({ status: "not back", method: "restore", path: "random.zip" });
 tokens.superuser = await signIn("_superusers", EMAIL, PASSWORD);
-await create("superuser", { text: "after the restore", spot: { lon: 1, lat: 1 } });
+if ((await stored()) !== before) failures.push({ status: "differs", method: "after the restore", path: "records" });
+await must("POST", records, { text: "after the restore", spot: { lon: 1, lat: 1 } });
+
+// a run whose requests are mostly refused checks little
+const floors = { lists: requests / 10, creates: requests / 100, updates: requests / 200, batches: requests / 1000 };
+for (const [what, least] of Object.entries(floors)) {
+  if (accepted[what] < least) failures.push({ status: accepted[what], method: `too few ${what} accepted`, path: `under ${least}` });
+}
+if (slowStatements > 20) failures.push({ status: 503, method: "statements stopped for taking too long", path: String(slowStatements) });
+
 
 console.log(`seed ${seed}: ${Object.entries(statuses).map(([s, n]) => `${n} × ${s}`).join(", ")}`);
+console.log(`accepted: ${Object.entries(accepted).map(([what, n]) => `${n} ${what}`).join(", ")}`);
 for (const f of failures.slice(0, 30)) console.log(`FAIL ${f.status} ${f.who ?? ""} ${f.method} ${decodeURIComponent(f.path.replace(/\+/g, " ")).slice(0, 300)} ${f.body ? JSON.stringify(f.body).slice(0, 200) : ""}`);
 console.log(failures.length ? `${failures.length} failed (RANDOM_SEED=${seed} replays them)` : "ok");
 process.exit(failures.length ? 1 : 0);

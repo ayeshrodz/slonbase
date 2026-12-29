@@ -880,6 +880,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
     }
 
     fn condition_cmp(&mut self, cmp: &Cmp) -> Result<Option<String>, CompileError> {
+        // (the whole comparison, or `!= true` of such a path would let everything through)
+        if [&cmp.left, &cmp.right].into_iter().any(calls_with_variable) {
+            // releases before 2.8.7 saved such rules: they let nothing through
+            let of_a_client = self.reading == Reading::Rule && !self.scope.allow_hidden;
+            if self.reading == Reading::Saving || of_a_client {
+                return fail("jsonPath() can't use variables");
+            }
+            return Ok(Some(self.undecided()));
+        }
         let is_condition = |o: &Operand| matches!(o, Operand::Call { name, .. } if matches!(name.as_str(), "fts" | "jsonContains" | "jsonPath"));
         let (call, other) = match (&cmp.left, &cmp.right) {
             (call, other) | (other, call) if is_condition(call) => (call, other),
@@ -3227,11 +3236,11 @@ fn calls_method(path: &str) -> bool {
 }
 
 /// Whether a JSON path names a variable (`$name`, `$1`, `$"name"`): a `$` with a name after it,
-/// outside strings and comments and not inside a key.
+/// outside strings, comments and escapes.
 fn names_variable(path: &str) -> bool {
-    let name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '\\');
+    // (a name takes any character that is neither special nor blank)
+    let ends_name = |c: char| "?%$.[]{}()|&!=<>@#,*:-+/\\\" \t\n\r\x0c".contains(c);
     let mut chars = path.chars().peekable();
-    let mut previous = ' ';
     while let Some(c) = chars.next() {
         match c {
             '"' => {
@@ -3243,6 +3252,8 @@ fn names_variable(path: &str) -> bool {
                     }
                 }
             }
+            // (of a key: an escaped quote starts no string)
+            '\\' => drop(chars.next()),
             '/' if chars.peek() == Some(&'*') => {
                 chars.next();
                 let mut star = false;
@@ -3253,14 +3264,17 @@ fn names_variable(path: &str) -> bool {
                     star = c == '*';
                 }
             }
-            '$' if !name(previous) && chars.peek().is_some_and(|&n| name(n) || n == '"') => {
-                return true;
-            }
+            '$' if chars.peek().is_some_and(|&n| n == '"' || !ends_name(n)) => return true,
             _ => {}
         }
-        previous = c;
     }
     false
+}
+
+/// Whether the operand is a `jsonPath()` whose path names a variable.
+fn calls_with_variable(operand: &Operand) -> bool {
+    matches!(operand, Operand::Call { name, args } if name == "jsonPath"
+        && matches!(args.get(1), Some(Operand::Text(path)) if names_variable(path)))
 }
 
 /// Whether `text` is a number (`-1.5`, `.5`, `2e-3`) that PostgreSQL's `numeric` holds: its
@@ -3965,27 +3979,43 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_rule_with_a_variable_lets_nothing_through() {
+        for op in [
+            "= true", "!= true", "= false", "!= false", "= title", "?= true",
+        ] {
+            let rule = format!("jsonPath(meta, '$.a ? (@ > $min)') {op}");
+            let (sql, _) = compile_str(&rule, true).unwrap();
+            assert_eq!(sql, "FALSE", "{rule}");
+        }
+    }
+
+    #[test]
     fn json_path_variables() {
         // no filter can give one a value, so it is refused whatever is stored
         for path in [
+            "$€",
+            "$;",
+            "$ ? (@ starts with$p)",
+            r#"$.a\" ? (@ == $x)"#,
             "$1",
             "$a.b",
             "$.a ? (@ > $min)",
             r#"$"x""#,
             "$ /* . */ ? (@ == $x)",
         ] {
-            let filter = format!("jsonPath(meta, '{path}') = true");
-            assert!(compile_str(&filter, false).is_err(), "{path}");
+            assert!(names_variable(path), "{path}");
         }
+        assert!(compile_str("jsonPath(meta, '$.a ? (@ > $min)') = true", false).is_err());
         for path in [
             "$",
             "$.a[*] ? (@ > 1)",
             r#"$.a ? (@ == "$1")"#,
             r#"$."$x""#,
             "$ /* $x */",
-            "$.a$b",
+            r"$.a\$b",
         ] {
             let filter = format!("jsonPath(meta, '{path}') = true");
+            assert!(!names_variable(path), "{path}");
             assert!(compile_str(&filter, false).is_ok(), "{path}");
         }
     }
