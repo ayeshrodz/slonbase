@@ -1453,6 +1453,8 @@ async fn serve(
                     restart.store(true, std::sync::atomic::Ordering::SeqCst);
                 }
             }
+            // (a server that waits to be set up mustn't start while it stops)
+            app.stop_waiting_for_setup();
             // end the realtime streams, so only requests in flight hold up the stop
             if let Ok(core) = app.core() {
                 core.realtime.disconnect_all();
@@ -1499,8 +1501,6 @@ async fn serve(
     let restarting = restart.load(std::sync::atomic::Ordering::SeqCst);
     // no further job is taken, here or in the projects, also when nothing is waited for: one
     // taken now would be cut off, its attempt spent
-    // (a server that waits to be set up mustn't start while it stops)
-    terminating.stop_waiting_for_setup();
     let cores = job_cores(&terminating);
     cores
         .iter()

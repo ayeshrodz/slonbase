@@ -550,21 +550,19 @@ impl App {
     fn watch_for_superuser(&self, pool: Pool, url: String) {
         let app = self.this.clone();
         let task = tokio::spawn(async move {
-            let mut failures = 0u32;
+            let mut delay = SUPERUSER_LOOK_EVERY;
             loop {
-                tokio::time::sleep(SUPERUSER_LOOK_EVERY).await;
+                tokio::time::sleep(delay).await;
                 // (held only while it looks: a waiting app can be dropped)
                 let Some(app) = app.upgrade() else {
                     return;
                 };
                 match app.start_if_set_up(&pool, &url).await {
                     Ok(true) => return,
-                    Ok(false) => {}
+                    Ok(false) => delay = SUPERUSER_LOOK_EVERY,
                     Err(error) => {
-                        if failures.is_multiple_of(REPORT_EVERY) {
-                            tracing::warn!(error = %format!("{error:#}"), "set up elsewhere, but not ready");
-                        }
-                        failures += 1;
+                        delay = (delay * 2).min(Duration::from_secs(30));
+                        tracing::warn!(error = %format!("{error:#}"), retry_in = ?delay, "set up elsewhere, but not ready");
                     }
                 }
             }
