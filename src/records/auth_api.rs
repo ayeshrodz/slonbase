@@ -32,7 +32,7 @@ use crate::db::TextQuery;
 use crate::error::ApiError;
 use crate::extract::JsonObject;
 use crate::filter::compile::compile_protection;
-use crate::filter::{Params, RequestContext, RequestInfo, Scope, parse, quote_ident, to_sql};
+use crate::filter::{Params, RequestContext, RequestInfo, Scope, parse, quote_ident, rule_to_sql};
 use crate::hooks::AuthRequestEvent;
 use crate::ip::Client;
 use crate::mail;
@@ -179,7 +179,7 @@ async fn record_matches(
     let id_param = params.push(record.id());
     let invalid = |e: String| ApiError::internal(anyhow::anyhow!("invalid stored rule: {e}"));
     let condition = match effect {
-        Effect::Allows => to_sql(rule, &scope, &mut params).map_err(|e| invalid(e.0))?,
+        Effect::Allows => rule_to_sql(rule, &scope, &mut params).map_err(|e| invalid(e.0))?,
         Effect::Protects => {
             // as PocketBase has it, the rule sees the request's query, headers and body
             let mut sent = request.clone();
