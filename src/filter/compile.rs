@@ -2027,9 +2027,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let plan = strftime_plan(format_text, &modifier_texts);
         let call = |c: &mut Self, value: &str, ty: Ty| {
             let mut time = scalar_text(value, ty);
-            // (strftime() matches patterns, which the collation of a case-insensitive field refuses)
+            // (strftime() matches patterns, which the collation of a case-insensitive field
+            // refuses. The sub-select keeps the collation named here off the result, which would
+            // clash with the one a comparison with a number names)
             if c.loose_text && matches!(ty, Ty::Text | Ty::Dyn) {
-                time = format!("({time}) COLLATE \"default\"");
+                time = format!("(SELECT ({time}) COLLATE \"default\")");
             }
             let slow =
                 format!("coalesce(_slonbase.strftime({format}, {time}, {modifiers}, {now}), '')");

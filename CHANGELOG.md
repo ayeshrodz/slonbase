@@ -15,6 +15,9 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- **Numbers compared with `strftime()`**: since 2.8.6, a filter or rule such as
+  `year >= strftime('%Y', 'now')` answered 500 on a view collection, and where it also read a
+  case-insensitive field (#642).
 - **Realtime right after a start (#625):** a subscription made before the server had first read
   the events could miss one written just then. It now waits for that read, and is answered 503 if
   it takes more than 3 seconds.
