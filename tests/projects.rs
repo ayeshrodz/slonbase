@@ -2624,7 +2624,7 @@ async fn a_migration_that_fails_is_the_answer_to_a_create() {
     let (status, res) = request(&app, "POST", "/api/projects", &admin, Some(create("news"))).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{res}");
 
-    // nor is a history that can't be written the migration's fault
+    // nor has a migration failed when it ran and the history then can't be written
     let docs = dir.path().join("projects").join("docs").join("migrations");
     std::fs::create_dir_all(&docs).unwrap();
     std::fs::write(
