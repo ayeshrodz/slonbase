@@ -40,8 +40,9 @@ for a major version. The open work is in the
 | The public fields of `Core` in the Rust crate are private | use the methods (from 2.9) | [#617](https://github.com/ayeshrodz/slonbase/issues/617) |
 | The upgrade to 3.0 starts from 2.9, and so does restoring: an older backup is restored on 2.9 first | upgrade to 2.9 and make a new backup | [#618](https://github.com/ayeshrodz/slonbase/issues/618) |
 
-The HTTP API, its error format and use with the PocketBase SDK stay, and an empty rule still means
-everyone.
+The HTTP API's endpoints, response shapes and error format stay, the PocketBase SDK keeps working,
+and an empty rule still means everyone. PostgreSQL 15 stays supported as long as its own project
+supports it.
 
 ## Changes to this roadmap
 
