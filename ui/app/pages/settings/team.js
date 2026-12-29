@@ -330,7 +330,7 @@ export function Team() {
 export function AppUsers() {
   const collections = useStore(app, (st) => st.collections).filter((c) => c.type === "auth" && c.name !== "_superusers");
   const [counts, setCounts] = useState({});
-  // counted by name, so a collection renamed elsewhere is counted again
+  // counted by name, so one that is renamed is counted again
   const names = collections.map((c) => c.name).join();
   useEffect(() => {
     for (const c of collections) {

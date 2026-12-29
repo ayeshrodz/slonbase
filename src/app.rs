@@ -55,7 +55,7 @@ pub struct App {
     /// Serializes setup completion requests.
     pub(crate) setup_lock: tokio::sync::Mutex<()>,
     /// The task that looks for a superuser made while this app waits to be set up.
-    setup_watch: Mutex<Option<tokio::task::AbortHandle>>,
+    setup_watch: Mutex<SetupWatch>,
     this: Weak<App>,
     /// Signalled once the first attempt to start has passed what no retry fixes (the encryption
     /// key), so that "listening" isn't logged for a server that exits with that error.
@@ -223,7 +223,7 @@ impl App {
             config: Mutex::new(config),
             setup_token: token.into(),
             setup_lock: tokio::sync::Mutex::new(()),
-            setup_watch: Mutex::new(None),
+            setup_watch: Mutex::default(),
             this: app.clone(),
             started_ok: tokio::sync::watch::channel(false).0,
             hooks: Arc::new(extensions.hooks),
@@ -340,8 +340,11 @@ impl App {
 
     /// Ends the wait for a superuser made elsewhere: the app is stopping.
     pub(crate) fn stop_waiting_for_setup(&self) {
-        if let Some(watch) = self.setup_watch.lock().expect("setup watch lock").take() {
-            watch.abort();
+        let mut watch = self.setup_watch.lock().expect("setup watch lock");
+        // (a start still under way could reach setup afterwards)
+        watch.stopped = true;
+        if let Some(task) = watch.task.take() {
+            task.abort();
         }
     }
 
@@ -549,6 +552,10 @@ impl App {
     /// `slonbase superuser`, or by the setup of another instance.
     fn watch_for_superuser(&self, pool: Pool, url: String) {
         let app = self.this.clone();
+        let mut watch = self.setup_watch.lock().expect("setup watch lock");
+        if watch.stopped {
+            return;
+        }
         let task = tokio::spawn(async move {
             let mut delay = SUPERUSER_LOOK_EVERY;
             loop {
@@ -567,7 +574,7 @@ impl App {
                 }
             }
         });
-        *self.setup_watch.lock().expect("setup watch lock") = Some(task.abort_handle());
+        watch.task = Some(task.abort_handle());
     }
 
     /// Whether the app no longer waits to be set up, after starting it if it can be.
@@ -602,6 +609,13 @@ impl App {
             pool,
         }));
     }
+}
+
+/// The wait of [`App::watch_for_superuser`], which a stop ends for good.
+#[derive(Default)]
+struct SetupWatch {
+    task: Option<tokio::task::AbortHandle>,
+    stopped: bool,
 }
 
 /// Checks the server, applies migrations and reports whether a superuser exists.

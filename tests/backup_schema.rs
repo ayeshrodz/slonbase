@@ -22,7 +22,8 @@ async fn admin(
 ) -> (StatusCode, Value) {
     let bearer = format!("Bearer {token}");
     tokio::time::timeout(
-        Duration::from_secs(30),
+        // (longer than any wait below for what a request does)
+        Duration::from_secs(90),
         request(
             app,
             method,

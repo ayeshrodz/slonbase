@@ -247,6 +247,8 @@ PostgreSQL you need:
 - the list of projects: their names, [host names](#host-names), and which have
   [a role of their own](#an-own-database-role) or a
   [database on another server](#databases-on-other-servers) (`GET /api/projects` shows it);
+- the connection URL of each database on another server, with its password and TLS options,
+  which the API doesn't give back;
 - the server's configuration, with the [encryption key](configuration.md#encrypting-the-settings)
   if the settings are encrypted, and the identity file if backups are encrypted for an offline key;
 - the hooks and migrations directories, the server's and each project's, which backups don't hold;

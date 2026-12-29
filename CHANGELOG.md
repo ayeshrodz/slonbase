@@ -31,7 +31,7 @@ changes, listed in its **Upgrading** section.
 - **Restarting a project (#628)** restarts it on every instance, not only the one that answered.
 - **Deleting a project (#637)** waits a moment for a connection PostgreSQL won't let slonbase end,
   and names who is connected if it stays.
-- **Dashboard (#629):** App users counts a collection renamed in another session again.
+- **Dashboard (#629):** App users counts a collection again when the page learns of its new name.
 - **Realtime right after a start (#625):** a subscription made before the server had first read
   the events could miss one written just then. It now waits for that read, and is answered 503 if
   it takes more than 3 seconds.

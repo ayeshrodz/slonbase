@@ -11,12 +11,17 @@ use serde_json::{Value, json};
 use slonbase::app::App;
 
 const OWNER: (&str, &str) = ("owner@example.com", "owner-password-1");
-const BLOG_OWNER: (&str, &str) = ("blog@example.com", "blog-password-1");
+const PROJECT_OWNER: (&str, &str) = ("project@example.com", "project-password-1");
 
-/// The project's database is named after the server's, and isn't dropped with it.
-async fn drop_project_database(tdb: &TestDb) {
-    let drop = format!("DROP DATABASE IF EXISTS {}_blog WITH (FORCE)", tdb.name);
-    admin_exec(&tdb.admin_url, &drop).await;
+/// The projects' databases are named after the server's, and aren't dropped with it.
+async fn drop_project_databases(tdb: &TestDb) {
+    for project in ["blog", "shop"] {
+        let drop = format!(
+            "DROP DATABASE IF EXISTS {}_{project} WITH (FORCE)",
+            tdb.name
+        );
+        admin_exec(&tdb.admin_url, &drop).await;
+    }
 }
 
 async fn server(tdb: &TestDb) -> (Arc<App>, tempfile::TempDir) {
@@ -81,12 +86,26 @@ async fn title_in(app: &Arc<App>, auth: &str, base: &str) -> Value {
     res["items"][0]["title"].clone()
 }
 
-async fn create_project(app: &Arc<App>, auth: &str, (email, password): (&str, &str)) {
-    let project = json!({ "name": "blog", "superuserEmail": email, "superuserPassword": password });
+async fn create_project(app: &Arc<App>, auth: &str, name: &str, owner: (&str, &str)) {
+    let (email, password) = owner;
+    let project = json!({ "name": name, "superuserEmail": email, "superuserPassword": password });
     send(app, auth, "POST", "/api/projects", project).await;
-    let hosts = json!({ "hosts": ["blog.example.com"] });
-    send(app, auth, "PATCH", "/api/projects/blog", hosts).await;
+    let hosts = json!({ "hosts": [format!("{name}.example.com")] });
+    send(app, auth, "PATCH", &format!("/api/projects/{name}"), hosts).await;
 }
+
+/// The hooks and migrations of the blog, which no backup holds.
+#[cfg(feature = "js")]
+const FILES: [(&str, &str); 2] = [
+    (
+        "hooks/main.pb.js",
+        "routerAdd('GET', '/api/hello', (e) => e.json(200, { hello: true }));",
+    ),
+    (
+        "migrations/1_tags.js",
+        "migrate((app) => app.save(new Collection({ name: 'tags', type: 'base' })));",
+    ),
+];
 
 async fn upload_and_restore(app: &Arc<App>, auth: &str, base: &str, zip: &[u8]) {
     let (content_type, body) = multipart(&[], &[("file", "kept.zip", zip)]);
@@ -102,29 +121,41 @@ async fn upload_and_restore(app: &Arc<App>, auth: &str, base: &str, zip: &[u8]) 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_server_with_a_project_is_rebuilt_from_its_backups() {
+async fn a_server_with_projects_is_rebuilt_from_its_backups() {
     let Some(old_db) = TestDb::create().await else {
         return;
     };
-    // the server to be lost: the main installation and a project, each backed up
+    // the server to be lost: the main installation and two projects, each backed up
     let (old, old_dir) = server(&old_db).await;
     set_up(&old, OWNER).await;
     let owner = sign_in(&old, "", OWNER).await;
     fill(&old, &owner, "", "of the main installation").await;
-    create_project(&old, &owner, BLOG_OWNER).await;
-    let blog = sign_in(&old, "/p/blog", BLOG_OWNER).await;
-    fill(&old, &blog, "/p/blog", "of the blog").await;
+    #[cfg(feature = "js")]
+    for (file, source) in FILES {
+        let path = old_dir.path().join("projects/blog").join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, source).unwrap();
+    }
+    let mut zips = Vec::new();
     let name = json!({ "name": "kept.zip" });
     send(&old, &owner, "POST", "/api/backups", name.clone()).await;
-    send(&old, &blog, "POST", "/p/blog/api/backups", name).await;
     let main_zip = std::fs::read(old_dir.path().join("backups/kept.zip")).unwrap();
-    let blog_zip = std::fs::read(old_dir.path().join("projects/blog/backups/kept.zip")).unwrap();
-    drop_project_database(&old_db).await;
+    for project in ["blog", "shop"] {
+        create_project(&old, &owner, project, PROJECT_OWNER).await;
+        let base = format!("/p/{project}");
+        let auth = sign_in(&old, &base, PROJECT_OWNER).await;
+        fill(&old, &auth, &base, project).await;
+        let uri = format!("{base}/api/backups");
+        send(&old, &auth, "POST", &uri, name.clone()).await;
+        let file = format!("projects/{project}/backups/kept.zip");
+        zips.push((project, std::fs::read(old_dir.path().join(file)).unwrap()));
+    }
+    drop_project_databases(&old_db).await;
     old_db.drop_db().await;
 
     // a new server on an empty database
     let new_db = TestDb::create().await.unwrap();
-    let (new, _new_dir) = server(&new_db).await;
+    let (new, new_dir) = server(&new_db).await;
     let first = ("first@example.com", "first-password-1");
     set_up(&new, first).await;
     let auth = sign_in(&new, "", first).await;
@@ -132,25 +163,40 @@ async fn a_server_with_a_project_is_rebuilt_from_its_backups() {
     // the backup's superusers replace the ones made for the rebuild
     let owner = sign_in(&new, "", OWNER).await;
     assert_eq!(title_in(&new, &owner, "").await, "of the main installation");
-    let (_, projects) = request(
-        &new,
-        "GET",
-        "/api/projects",
-        &[("authorization", &owner)],
-        None,
-    )
-    .await;
+    let headers = [("authorization", owner.as_str())];
+    let (_, projects) = request(&new, "GET", "/api/projects", &headers, None).await;
     assert_eq!(
         projects["items"].as_array().map(Vec::len),
         Some(0),
         "{projects}"
     );
 
-    create_project(&new, &owner, first).await;
-    let auth = sign_in(&new, "/p/blog", first).await;
-    upload_and_restore(&new, &auth, "/p/blog", &blog_zip).await;
-    let blog = sign_in(&new, "/p/blog", BLOG_OWNER).await;
-    assert_eq!(title_in(&new, &blog, "/p/blog").await, "of the blog");
-    drop_project_database(&new_db).await;
+    for (project, zip) in zips {
+        create_project(&new, &owner, project, first).await;
+        let base = format!("/p/{project}");
+        let auth = sign_in(&new, &base, first).await;
+        upload_and_restore(&new, &auth, &base, &zip).await;
+        let auth = sign_in(&new, &base, PROJECT_OWNER).await;
+        assert_eq!(title_in(&new, &auth, &base).await, project);
+    }
+
+    // the hooks and migrations go back last, and the project restarts
+    #[cfg(feature = "js")]
+    {
+        for (file, source) in FILES {
+            let path = new_dir.path().join("projects/blog").join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, source).unwrap();
+        }
+        let uri = "/api/projects/blog/restart";
+        let headers = [("authorization", owner.as_str())];
+        let (status, res) = request(&new, "POST", uri, &headers, None).await;
+        assert!(status.is_success(), "{res}");
+        let (status, res) = request(&new, "GET", "/p/blog/api/hello", &[], None).await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+        let blog = sign_in(&new, "/p/blog", PROJECT_OWNER).await;
+        assert_eq!(title_in(&new, &blog, "/p/blog").await, "blog");
+    }
+    drop_project_databases(&new_db).await;
     new_db.drop_db().await;
 }
