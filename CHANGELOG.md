@@ -8,6 +8,14 @@ changes, listed in its **Upgrading** section.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Realtime after a failover (#620):** PostgreSQL can use transaction ids again after one, and
+  events could then be left out without a word. The streams now end when the database has restarted,
+  has recovered from a crash or is another one, so that clients reconnect and load their data again.
+  (Noticing a crash recovery needs `pg_stat_wal`, which any role can read unless that was taken
+  away.)
+
 ## [2.8.5] - 2026-12-28
 
 **Security fixes for sign-in, API rules and database passwords, and a steadier dashboard.** The

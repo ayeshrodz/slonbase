@@ -3693,3 +3693,104 @@ async fn a_client_that_does_not_read_counts_until_its_stream_ends() {
     drop(app);
     tdb.drop_db().await;
 }
+
+/// After a failover transaction ids may be used again, so what was read before says nothing of
+/// what is new: the streams end, and the clients load their data again.
+#[tokio::test]
+async fn streams_end_when_the_database_is_another() {
+    let Some((tdb, app, admin, mut stream, _locks, _dir)) = delivery_setup().await else {
+        return;
+    };
+    // (the poller has read at least once)
+    post_named(&app, &admin, "before").await;
+    stream.expect().await;
+    // a copy takes the place of the events table, as when a dump is loaded back
+    let pool = tdb.pool();
+    let database = pool.get().await.unwrap();
+    database
+        .batch_execute(
+            "CREATE TABLE _slonbase.restored (LIKE _slonbase.events INCLUDING ALL);
+             INSERT INTO _slonbase.restored OVERRIDING SYSTEM VALUE SELECT * FROM _slonbase.events;
+             DROP TABLE _slonbase.events;
+             ALTER TABLE _slonbase.restored RENAME TO events;
+             SELECT setval(pg_get_serial_sequence('_slonbase.events', 'id'), max(id))
+             FROM _slonbase.events",
+        )
+        .await
+        .unwrap();
+    assert!(stream.ends(Duration::from_secs(10)).await);
+
+    // what is subscribed to from then on is of the new one
+    let mut stream = Stream::open(&app).await;
+    subscribe(&app, None, &stream.client_id, &["posts/*"]).await;
+    post_named(&app, &admin, "after").await;
+    assert_eq!(stream.expect().await.0, "posts/*");
+    drop(database);
+    tdb.drop_db().await;
+}
+
+/// Events whose ids were read from one database aren't read from another that has taken its
+/// place before the poller has noticed.
+#[tokio::test]
+async fn events_arent_read_from_a_database_the_ids_arent_of() {
+    let Some((tdb, app, admin, mut stream, _locks, _dir)) = delivery_setup().await else {
+        return;
+    };
+    post_named(&app, &admin, "before").await;
+    stream.expect().await;
+    let core = app.core().unwrap();
+    let delivery = core.realtime.hold_delivery().await;
+    post_named(&app, &admin, "during").await;
+    // (the poller has read its id)
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let polling = core.realtime.hold_polling().await;
+    admin_exec(
+        &tdb.url,
+        "CREATE TABLE _slonbase.restored (LIKE _slonbase.events INCLUDING ALL);
+         INSERT INTO _slonbase.restored OVERRIDING SYSTEM VALUE SELECT * FROM _slonbase.events;
+         DROP TABLE _slonbase.events;
+         ALTER TABLE _slonbase.restored RENAME TO events",
+    )
+    .await;
+    drop(delivery);
+    stream.expect_none().await;
+    drop(polling);
+    assert!(stream.ends(Duration::from_secs(10)).await);
+    tdb.drop_db().await;
+}
+
+/// A server that keeps `pg_stat_wal` from slonbase still delivers events: only a crash recovery
+/// goes unnoticed there.
+#[tokio::test]
+async fn events_arrive_where_the_wal_statistics_are_kept_back() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let role = format!("{}_plain", tdb.name);
+    admin_exec(
+        &tdb.admin_url,
+        &format!(
+            "CREATE ROLE {role} LOGIN PASSWORD 'plain-role';
+             ALTER DATABASE {} OWNER TO {role}",
+            tdb.name
+        ),
+    )
+    .await;
+    admin_exec(&tdb.url, "REVOKE SELECT ON pg_stat_wal FROM PUBLIC").await;
+    let host = tdb.url.split_once('@').expect("a user in the URL").1;
+    let plain = tdb.through(format!("postgres://{role}:plain-role@{host}"));
+    let (app, admin, _dir) = ready_app(&plain).await;
+    let body = json!({ "name": "posts", "listRule": "", "viewRule": "",
+        "fields": [{ "name": "name", "type": "text" }] });
+    as_admin(&app, &admin, "POST", "/api/collections", Some(body)).await;
+
+    let mut stream = Stream::open(&app).await;
+    subscribe(&app, None, &stream.client_id, &["posts/*"]).await;
+    post_named(&app, &admin, "one").await;
+    assert_eq!(stream.expect().await.0, "posts/*");
+
+    app.core().unwrap().pool.close();
+    let admin_url = tdb.admin_url.clone();
+    tdb.drop_db().await;
+    admin_exec(&admin_url, &format!("DROP ROLE {role}")).await;
+}
