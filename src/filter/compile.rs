@@ -1015,6 +1015,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if !self.scope.allow_hidden && uses_like_regex(path) {
             return fail("jsonPath() can't use like_regex in a request's filter");
         }
+        // (nothing gives one a value, and PostgreSQL says so only when there is a row)
+        if names_variable(path) {
+            return fail("jsonPath() can't use variables");
+        }
         let calls = calls_method(path);
         let path = self.params.push(path.clone());
         // (a method can fail the statement on a stored value, even through `@?`, which
@@ -3222,6 +3226,43 @@ fn calls_method(path: &str) -> bool {
     })
 }
 
+/// Whether a JSON path names a variable (`$name`, `$1`, `$"name"`): a `$` with a name after it,
+/// outside strings and comments and not inside a key.
+fn names_variable(path: &str) -> bool {
+    let name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '\\');
+    let mut chars = path.chars().peekable();
+    let mut previous = ' ';
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                while let Some(c) = chars.next() {
+                    match c {
+                        '\\' => drop(chars.next()),
+                        '"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut star = false;
+                for c in chars.by_ref() {
+                    if star && c == '/' {
+                        break;
+                    }
+                    star = c == '*';
+                }
+            }
+            '$' if !name(previous) && chars.peek().is_some_and(|&n| name(n) || n == '"') => {
+                return true;
+            }
+            _ => {}
+        }
+        previous = c;
+    }
+    false
+}
+
 /// Whether `text` is a number (`-1.5`, `.5`, `2e-3`) that PostgreSQL's `numeric` holds: its
 /// digits and exponent are kept far below numeric's limits (131072 digits before the point,
 /// 16383 after), beyond which a cast fails.
@@ -3921,6 +3962,32 @@ mod tests {
         // a key named `null` is a key, not a NULL element of the array
         let (sql, _) = compile_str("meta.null = 'x'", false).unwrap();
         assert!(sql.contains(r#"#>> '{"null"}'::text[]"#), "{sql}");
+    }
+
+    #[test]
+    fn json_path_variables() {
+        // no filter can give one a value, so it is refused whatever is stored
+        for path in [
+            "$1",
+            "$a.b",
+            "$.a ? (@ > $min)",
+            r#"$"x""#,
+            "$ /* . */ ? (@ == $x)",
+        ] {
+            let filter = format!("jsonPath(meta, '{path}') = true");
+            assert!(compile_str(&filter, false).is_err(), "{path}");
+        }
+        for path in [
+            "$",
+            "$.a[*] ? (@ > 1)",
+            r#"$.a ? (@ == "$1")"#,
+            r#"$."$x""#,
+            "$ /* $x */",
+            "$.a$b",
+        ] {
+            let filter = format!("jsonPath(meta, '{path}') = true");
+            assert!(compile_str(&filter, false).is_ok(), "{path}");
+        }
     }
 
     #[test]
