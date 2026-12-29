@@ -1,0 +1,6 @@
+12th Gen Intel(R) Core(TM) i7-1255U, a KVM virtual machine with 8 CPUs and 7 GB
+Ubuntu 26.04.1 LTS, Linux 7.0.0-48-generic
+PostgreSQL 18.7 (the postgres:18 image, default settings, on the host network)
+slonbase 2.8.5 built from its tag with cargo build --release
+server and PostgreSQL on CPUs 0-2, the load generator on 3
+5 runs of 10s per scenario, after a 2s warm-up

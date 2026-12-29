@@ -1,0 +1,191 @@
+{
+  "version": "slonbase 2.8.5",
+  "cpus": 8,
+  "cpu": "12th Gen Intel(R) Core(TM) i7-1255U",
+  "runs": 5,
+  "duration": "10s",
+  "results": [
+    {
+      "name": "update one field of a wide record (1 client)",
+      "unit": "req/s",
+      "values": [
+        573.5536,
+        526.7505,
+        521.1063,
+        517.6353,
+        478.9958
+      ],
+      "median": 521.1063,
+      "spread": 47.27889999999999
+    },
+    {
+      "name": "update one field of a wide record (1 client), p99",
+      "unit": "ms",
+      "values": [
+        2.6,
+        2.9,
+        3,
+        2.9,
+        3.1
+      ],
+      "median": 2.9,
+      "spread": 0.25
+    },
+    {
+      "name": "create without a hook",
+      "unit": "req/s",
+      "values": [
+        5818.1035,
+        5381.9731,
+        4884.3452,
+        4782.2377,
+        4585.6557
+      ],
+      "median": 4884.3452,
+      "spread": 616.2239
+    },
+    {
+      "name": "create without a hook, p99",
+      "unit": "ms",
+      "values": [
+        8.9,
+        11,
+        11.9,
+        11.2,
+        12.6
+      ],
+      "median": 11.2,
+      "spread": 1.8499999999999996
+    },
+    {
+      "name": "create with a hook",
+      "unit": "req/s",
+      "values": [
+        3401.4199,
+        3010.484,
+        2913.0217,
+        2734.9737,
+        2923.4559
+      ],
+      "median": 2923.4559,
+      "spread": 333.22309999999993
+    },
+    {
+      "name": "create with a hook, p99",
+      "unit": "ms",
+      "values": [
+        14.7,
+        17.5,
+        17.9,
+        21.5,
+        17
+      ],
+      "median": 17.5,
+      "spread": 3.4000000000000004
+    },
+    {
+      "name": "list 30, expand three relations",
+      "unit": "req/s",
+      "values": [
+        2617.6805,
+        2554.3105,
+        2363.3523,
+        2316.9692,
+        2558.0477
+      ],
+      "median": 2554.3105,
+      "spread": 150.35564999999997
+    },
+    {
+      "name": "list 30, expand three relations, p99",
+      "unit": "ms",
+      "values": [
+        22.9,
+        24.5,
+        25.7,
+        25.3,
+        24.400000000000002
+      ],
+      "median": 24.5,
+      "spread": 1.4000000000000004
+    },
+    {
+      "name": "list 30 with an enrich hook",
+      "unit": "req/s",
+      "values": [
+        229.7724,
+        208.896,
+        207.3938,
+        227.1479,
+        232.1232
+      ],
+      "median": 227.1479,
+      "spread": 12.3647
+    },
+    {
+      "name": "list 30 with an enrich hook, p99",
+      "unit": "ms",
+      "values": [
+        175.6,
+        211.79999999999998,
+        197.9,
+        178.7,
+        174.5
+      ],
+      "median": 178.7,
+      "spread": 18.64999999999999
+    },
+    {
+      "name": "delete a record 100 others refer to",
+      "unit": "ms",
+      "values": [
+        7.139162999999826,
+        8.193910000001779,
+        7.083206999988761,
+        7.131234999978915,
+        6.756778999988455
+      ],
+      "median": 7.131234999978915,
+      "spread": 0.7185655000066618
+    },
+    {
+      "name": "30 thumbnails, made",
+      "unit": "ms",
+      "values": [
+        326.4890559999985,
+        336.4556379999849,
+        329.9953169999935,
+        329.3127949999762,
+        324.7076370000141
+      ],
+      "median": 329.3127949999762,
+      "spread": 5.874000499985414
+    },
+    {
+      "name": "30 thumbnails, served again",
+      "unit": "ms",
+      "values": [
+        16.27514599999995,
+        16.966167999984464,
+        11.36318100002245,
+        12.429581000003964,
+        10.596926000027452
+      ],
+      "median": 12.429581000003964,
+      "spread": 3.184620999978506
+    },
+    {
+      "name": "automation over 1,000 rows",
+      "unit": "s",
+      "values": [
+        5.624038119999997,
+        5.72298889800001,
+        5.583556268000015,
+        5.720849612999999,
+        5.8407869319999595
+      ],
+      "median": 5.720849612999999,
+      "spread": 0.12861533199997233
+    }
+  ]
+}
