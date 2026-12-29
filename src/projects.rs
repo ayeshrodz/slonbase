@@ -1057,10 +1057,13 @@ impl Projects {
         let mut backup_in_s3 = false;
         let backup_name = format!("pre-delete-{stamp}.zip");
         if backup {
-            let project_core = match self.get(name).map(|p| p.app.core()) {
-                Some(Ok(core)) => core,
-                // not running here (e.g. from the command line): start it for the backup
-                _ => {
+            let running = self.get(name).and_then(|p| p.app.core().ok());
+            // not running here (from the command line, or a start that fails): started for
+            // the backup alone
+            let temporary = running.is_none();
+            let project_core = match running {
+                Some(core) => core,
+                None => {
                     let row = Row {
                         name: name.to_string(),
                         database: database.clone(),
@@ -1069,46 +1072,25 @@ impl Projects {
                         role: role.clone(),
                         url: url.clone(),
                     };
-                    // a start retries until the database answers, with the lock held
-                    let config =
-                        project_config(&root.config(), name, &database, role.clone(), url.clone());
-                    let reached = async {
-                        let url = config.effective.database.url.as_deref().unwrap_or_default();
-                        let pool = crate::db::connect(url, &config.effective.database)?;
-                        let reached = pool.get().await.map(drop);
-                        pool.close();
-                        reached.map_err(crate::db::describe_pool_error)
-                    };
-                    reached.await.map_err(|err| {
-                        ApiError::bad_request(format!(
-                            "The project can't be backed up: its database can't be reached \
-                             ({err:#}). Delete it without a backup to go ahead anyway."
-                        ))
-                    })?;
                     let project = start(&root, row).await.map_err(ApiError::internal)?;
-                    // (it serves nobody: broken hooks don't stand in the way of the backup)
-                    project
-                        .app
-                        .bootstrap_unchecked()
-                        .await
-                        .map_err(ApiError::internal)?;
-                    project.app.core().map_err(|e| {
+                    project.app.start_for_backup().await.map_err(|err| {
                         ApiError::bad_request(format!(
-                            "The project can't be backed up ({}). Delete it without a backup \
-                             to go ahead anyway.",
-                            e.message
+                            "The project can't be backed up ({err:#}). Delete it without a \
+                             backup to go ahead anyway."
                         ))
                     })?
                 }
             };
             backup_in_s3 = project_core.settings().backups.s3.enabled;
-            crate::backups::create(&project_core, &backup_name)
-                .await
-                .map_err(|err| {
-                    let mut err = ApiError::from(err);
-                    err.message = format!("The project couldn't be backed up: {}", err.message);
-                    err
-                })?;
+            let made = crate::backups::create(&project_core, &backup_name).await;
+            if temporary {
+                project_core.realtime.stop_listening();
+            }
+            made.map_err(|err| {
+                let mut err = ApiError::from(err);
+                err.message = format!("The project couldn't be backed up: {}", err.message);
+                err
+            })?;
             tracing::info!(project = %name, backup = %backup_name, "backed up the project before deleting it");
         }
 

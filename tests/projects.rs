@@ -2630,3 +2630,41 @@ async fn a_migration_that_fails_is_the_answer_to_a_create() {
     assert_eq!(status, StatusCode::OK);
     tdb.drop_db().await;
 }
+
+/// A project whose migration fails at a later start stays unavailable, and can still be
+/// backed up and deleted.
+#[cfg(feature = "js")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_project_with_a_failing_migration_can_be_deleted() {
+    let Some(tdb) = TestDb::create().await else {
+        return;
+    };
+    let (app, token, dir) = ready_app(&tdb).await;
+    let bearer = format!("Bearer {token}");
+    let admin = [("authorization", bearer.as_str())];
+    let project = json!({ "name": "blog", "superuserEmail": PROJECT_EMAIL, "superuserPassword": PROJECT_PASSWORD });
+    let (status, res) = request(&app, "POST", "/api/projects", &admin, Some(project)).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let migrations = dir.path().join("projects").join("blog").join("migrations");
+    std::fs::create_dir_all(&migrations).unwrap();
+    std::fs::write(
+        migrations.join("1_missing.js"),
+        "migrate((app) => { app.findCollectionByNameOrId('posts'); });",
+    )
+    .unwrap();
+    let (status, _) = request(&app, "POST", "/api/projects/blog/restart", &admin, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = request(&app, "GET", "/p/blog/api/health", &[], None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+    let uri = "/api/projects/blog?confirm=blog";
+    let answered = tokio::time::timeout(
+        Duration::from_secs(60),
+        request(&app, "DELETE", uri, &admin, None),
+    )
+    .await;
+    let (status, res) = answered.expect("the delete is answered");
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert!(!database_exists(&tdb, &format!("{}_blog", tdb.name)).await);
+    tdb.drop_db().await;
+}
