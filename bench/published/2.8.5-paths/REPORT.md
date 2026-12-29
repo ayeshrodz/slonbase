@@ -25,3 +25,6 @@ This virtual machine doesn't show a difference of a few percent. Between these t
 the same binary, most medians moved by under 10%, the list with an enrich hook by 13%, and serving
 thumbnails again (about 12 ms) by 29%. To judge a change, run 2.8.5 and the change one after the
 other and repeat both.
+
+The create rates also fall from round to round within a run (5,818 to 4,586 a second without a
+hook), so compare runs with the same number of rounds.

@@ -330,7 +330,7 @@ async function main() {
     await must(api(server, "PATCH", "/api/settings", { rateLimits: { enabled: false }, batch: { enabled: true, maxRequests: 100, timeout: 60 } }), "settings");
     const wideId = await seedLoad(server);
     for (let round = 1; round <= runs; round++) {
-      // (the creates of the round before would otherwise slow the next ones)
+      // (so that a round doesn't start with the rows of the one before)
       for (const name of ["plain", "hooked"]) {
         const res = await api(server, "DELETE", `/api/collections/${name}/truncate`);
         if (res.status >= 300) throw new Error(`emptying ${name}: ${res.status} ${res.text}`);
