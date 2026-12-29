@@ -1551,7 +1551,13 @@ slonbase serve</pre>
   document.querySelectorAll("[data-copy-active]").forEach(function (b) {
     b.addEventListener("click", function () {
       var panel = b.closest(".code").querySelector('[role="tabpanel"]:not([hidden])');
-      copy(b, commands(panel));
+      // where a panel has commands for two systems, leave out the other one's while reading it
+      var mine = /mac/.test((navigator.platform || "").toLowerCase()) ? "mac" : "linux";
+      var others = panel.querySelectorAll('[data-os]:not([data-os="' + mine + '"])');
+      others.forEach(function (el) { el.hidden = true; });
+      var text = commands(panel);
+      others.forEach(function (el) { el.hidden = false; });
+      copy(b, text);
     });
   });
 

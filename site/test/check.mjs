@@ -114,6 +114,28 @@ const failures = [];
   if (!(await page.locator(".release.preview").count())) failures.push("preview page: no Preview card");
   await context.close();
 
+  // on a release candidate, Copy gives the visitor's system its own commands only
+  for (const [system, ua, wanted, other] of [
+    ["MacIntel", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)", "SLONBASE_VERSION=9.1.0-rc.1", "SLONBASE_PACKAGE"],
+    ["Linux x86_64", "Mozilla/5.0 (X11; Linux x86_64)", "SLONBASE_PACKAGE", "SLONBASE_VERSION"],
+  ]) {
+    const visitor = await browser.newContext({ userAgent: ua });
+    await visitor.route(/api\.github\.com/, (route) => route.abort());
+    await visitor.addInitScript((name) => {
+      Object.defineProperty(navigator, "platform", { get: () => name });
+      Object.defineProperty(navigator, "userAgentData", { get: () => undefined });
+      Object.defineProperty(navigator, "clipboard", { get: () => ({ writeText: async (text) => { window.copied = text; } }) });
+    }, system);
+    const tab = await visitor.newPage();
+    await tab.goto(base + "/preview.html", { waitUntil: "networkidle" });
+    await tab.click('[data-channel-pick="preview"]');
+    await tab.click("#t-linux");
+    await tab.click("#install [data-copy-active]");
+    const copied = (await tab.evaluate(() => window.copied)) || "";
+    if (!copied.includes(wanted) || copied.includes(other)) failures.push(`preview page on ${system}: Copy gives ${JSON.stringify(copied)}`);
+    await visitor.close();
+  }
+
   // between deploys the page asks GitHub itself, with the same rules; it keeps what it has on failure
   const api = (body, status = 200) => async (route) => {
     if (/\/releases\?/.test(route.request().url())) await route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });

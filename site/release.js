@@ -161,10 +161,12 @@ export function commands(rel, { candidate = false } = {}) {
       escape(`curl -fsSL ${SITE}/install.sh | sudo SLONBASE_VERSION=${v} sh`),
     )
     : null;
+  // (data-os: the Copy button takes the lines of the visitor's system only)
+  const system = (os, text) => (onMac && text ? `<span data-os="${os}">${text}</span>` : text);
   out.linux = candidate
-    ? lines(has(deb) ? viaInstaller(deb, has(rpm) ? ` (Debian/Ubuntu shown; on Fedora/RHEL use ${rpm})` : " (Debian/Ubuntu)")
+    ? lines(system("linux", has(deb) ? viaInstaller(deb, has(rpm) ? ` (Debian/Ubuntu shown; on Fedora/RHEL use ${rpm})` : " (Debian/Ubuntu)")
       : has(rpm) ? viaInstaller(rpm, " (Fedora/RHEL)")
-      : missing("Linux packages"), onMac)
+      : missing("Linux packages")), system("mac", onMac))
     : lines(
       cm("# Debian, Ubuntu, Fedora, RHEL (or macOS with Homebrew, for development): sets up PostgreSQL,"),
       cm("# installs slonbase and creates your first superuser"),
