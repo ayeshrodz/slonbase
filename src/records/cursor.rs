@@ -109,7 +109,9 @@ impl Keyset {
             .open_in_place(nonce, Aad::from(&self.context), &mut body)
             .ok()?;
         let position: Position = serde_json::from_slice(plain).ok()?;
-        (position.len() == self.keys.len()).then_some(position)
+        let readable =
+            position.len() == self.keys.len() && position.iter().all(|(ty, _)| is_type_name(ty));
+        readable.then_some(position)
     }
 
     fn seal(&self, position: &Position) -> Result<String> {
@@ -186,7 +188,7 @@ impl Keyset {
 
     /// The conditions for the records after the cursor's position, `None` on the first page.
     pub fn after(&self, params: &mut Params) -> Option<After> {
-        // (the types come from `pg_typeof`, in a cursor only this server can write)
+        // (the types come from `pg_typeof`, and `open` took nothing but type names)
         let values: Vec<Option<String>> = self
             .position
             .as_ref()?
@@ -198,6 +200,53 @@ impl Keyset {
             })
             .collect();
         Some(after(&self.keys, &values))
+    }
+}
+
+/// The names PostgreSQL gives types of its own that are more than one word.
+const WORDED_TYPES: [&str; 7] = [
+    "bit varying",
+    "character varying",
+    "double precision",
+    "time with time zone",
+    "time without time zone",
+    "timestamp with time zone",
+    "timestamp without time zone",
+];
+
+/// Whether `text` is one type's name, as `pg_typeof` writes it, and nothing more: it goes into
+/// SQL as it is, and whoever learns the installation's secret can write a cursor.
+fn is_type_name(mut text: &str) -> bool {
+    while let Some(element) = text.strip_suffix("[]") {
+        text = element;
+    }
+    if WORDED_TYPES.contains(&text) {
+        return true;
+    }
+    // a name, or a schema's and a name
+    match after_identifier(text) {
+        Some("") => true,
+        Some(rest) => rest.strip_prefix('.').and_then(after_identifier) == Some(""),
+        None => false,
+    }
+}
+
+/// What follows the identifier `text` starts with, quoted or not.
+fn after_identifier(text: &str) -> Option<&str> {
+    let Some(mut quoted) = text.strip_prefix('"') else {
+        let end = text
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+            .unwrap_or(text.len());
+        let starts = text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+        return starts.then(|| &text[end..]);
+    };
+    loop {
+        let rest = &quoted[quoted.find('"')? + 1..];
+        // two quotes are a quote of the name
+        match rest.strip_prefix('"') {
+            Some(more) => quoted = more,
+            None => return Some(rest),
+        }
     }
 }
 
@@ -255,6 +304,52 @@ mod tests {
 
     fn key(sql: &str, desc: bool, nullable: bool) -> SortKey {
         SortKey::new(sql.into(), desc, nullable)
+    }
+
+    /// A type name goes into the SQL of the next page as it is.
+    #[test]
+    fn only_a_type_name_is_read_as_one() {
+        for name in [
+            "text",
+            "text[]",
+            "int8",
+            "double precision",
+            "timestamp with time zone",
+            "character varying[]",
+            "\"char\"",
+            "public.mood",
+            "\"My Schema\".\"a \"\"b\"\"\"",
+        ] {
+            assert!(is_type_name(name), "{name}");
+        }
+        for name in [
+            "",
+            "text OR true",
+            "text) OR (true",
+            "text;SELECT 1",
+            "text--",
+            "\"a\" OR \"b\"",
+            "a.b.c",
+            "1text",
+            "text []",
+        ] {
+            assert!(!is_type_name(name), "{name}");
+        }
+    }
+
+    /// Even a cursor sealed with the right key is refused for such a name.
+    #[test]
+    fn a_sealed_cursor_with_more_than_a_type_is_refused() {
+        let key = UnboundKey::new(&AES_256_GCM, &[7; 32]).unwrap();
+        let keyset = Keyset {
+            key: LessSafeKey::new(key),
+            context: b"list".to_vec(),
+            keys: vec![self::key("t._seq", false, false)],
+            position: None,
+        };
+        let cursor = |ty: &str| keyset.seal(&vec![(ty.into(), Some("1".into()))]).unwrap();
+        assert!(keyset.open(&cursor("bigint")).is_some());
+        assert!(keyset.open(&cursor("bigint) OR (true")).is_none());
     }
 
     #[test]

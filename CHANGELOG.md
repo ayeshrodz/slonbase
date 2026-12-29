@@ -29,6 +29,8 @@ changes, listed in its **Upgrading** section.
 - **A project whose migration fails (#646):** creating or connecting it now answers with the error,
   and deleting it with a backup now works. Both never answered, and no other project could be
   created or deleted meanwhile.
+- **List cursors (#651):** the next page's query takes only a type name from each value of a
+  cursor, and refuses any other cursor. Making one at all needs the installation's auth secret.
 - **First superuser from the command line (#607):** a server that waits to be set up now starts
   within a few seconds of `slonbase superuser upsert`, or of a setup made on another instance.
 - **Restarting a project (#628)** restarts it on every instance, not only the one that answered.
