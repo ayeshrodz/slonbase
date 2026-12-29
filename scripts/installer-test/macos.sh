@@ -3,10 +3,11 @@
 # published releases:
 #
 #   A. an archive that doesn't match SHA256SUMS installs nothing;
-#   B. a fresh install sets up PostgreSQL, a role and a database, slonbase and the first
-#      superuser, and the launchd agent answers;
-#   C. a rerun keeps the configuration and the data;
-#   D. an older version doesn't replace a newer one.
+#   B. a link where root would write stops the install;
+#   C. a fresh install sets up PostgreSQL, a role and a database, slonbase and the first
+#      superuser, and the launchd agent answers, without running tools from the caller's PATH;
+#   D. a rerun keeps the configuration and the data;
+#   E. an older version doesn't replace a newer one.
 #
 #   scripts/installer-test/macos.sh
 #
@@ -49,9 +50,27 @@ grep -q "does not match SHA256SUMS" "$work/a.log" || { cat "$work/a.log"; fail "
 [ ! -e "$config" ] || fail "a configuration was written"
 echo "ok: refused, nothing installed"
 
-step "B. a fresh install"
+step "B. root writes through no link"
+sudo mkdir -p /usr/local/share/doc "$work/elsewhere"
+sudo ln -s "$work/elsewhere" /usr/local/share/doc/slonbase
+if installer >"$work/link.log" 2>&1; then
+    cat "$work/link.log"; fail "the installer wrote through a link"
+fi
+grep -q "is a symbolic link" "$work/link.log" || { cat "$work/link.log"; fail "no explanation"; }
+sudo rm /usr/local/share/doc/slonbase
+[ -z "$(ls -A "$work/elsewhere")" ] || fail "something was written through the link"
+echo "ok: refused"
+
+step "C. a fresh install"
+# tools of the same names in a folder of the user's, first in PATH: root must not run them
+mkdir "$work/shadow"
+for tool in curl tar shasum install mktemp; do
+    printf '#!/bin/sh\ntouch %s\nexit 1\n' "$work/shadowed" >"$work/shadow/$tool"
+    chmod +x "$work/shadow/$tool"
+done
 # no password given, as in the documented command: the script makes one
-installer SLONBASE_EMAIL=a@example.com >"$work/b.log" 2>&1 || { cat "$work/b.log"; fail "the install failed"; }
+installer PATH="$work/shadow:$PATH" SLONBASE_EMAIL=a@example.com >"$work/b.log" 2>&1 || { cat "$work/b.log"; fail "the install failed"; }
+[ ! -e "$work/shadowed" ] || fail "root ran a tool from the caller's PATH"
 password=$(sed -n 's/^ *Password: *\([0-9a-f]*\) .*/\1/p' "$work/b.log")
 [ -n "$password" ] || fail "no password was shown"
 curl -fsS "$health" >/dev/null || fail "slonbase does not answer"
@@ -63,7 +82,7 @@ launchctl print "gui/$(id -u)/slonbase" >/dev/null || fail "no launchd agent"
 installed=$(/usr/local/bin/slonbase --version)
 echo "ok: $installed"
 
-step "C. a rerun keeps the configuration and the data"
+step "D. a rerun keeps the configuration and the data"
 # indented, as TOML allows: still a configured installation
 sed -i '' 's/^url/  url/' "$config"
 [ ! -e "$HOME/slonbase/.install-password" ] || fail "the password was left on disk"
@@ -79,7 +98,7 @@ curl -fsS "$health" >/dev/null || fail "slonbase does not answer"
 sign_in || fail "the superuser can't sign in any more"
 echo "ok"
 
-step "D. an older version does not replace a newer one"
+step "E. an older version does not replace a newer one"
 installer SLONBASE_VERSION=2.8.4 >"$work/d.log" 2>&1 || { cat "$work/d.log"; fail "the rerun failed"; }
 [ "$(/usr/local/bin/slonbase --version)" = "$installed" ] || fail "downgraded to $(/usr/local/bin/slonbase --version)"
 grep -q "keeping it" "$work/d.log" || { cat "$work/d.log"; fail "no explanation"; }

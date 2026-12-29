@@ -63,7 +63,9 @@ mac_psql() { as_user "$PG_PREFIX/bin/psql" -X -qtA -v ON_ERROR_STOP=1 -d postgre
 # the newest release that has a macOS archive: a release goes out without one when no Mac was
 # free to build it. By version, not by date, so a late fix to an older line doesn't win
 mac_newest_version() {
-    curl -fsSL "https://api.github.com/repos/ayeshrodz/slonbase/releases?per_page=30" \
+    releases=$(curl -fsSL --proto '=https' "https://api.github.com/repos/ayeshrodz/slonbase/releases?per_page=30") \
+        || die "could not ask GitHub for the releases (it limits how often). Try again later, or set SLONBASE_VERSION."
+    printf '%s\n' "$releases" \
         | grep -oE '"name": *"slonbase-[0-9]+\.[0-9]+\.[0-9]+-macos-arm64\.tar\.gz"' \
         | sed -E 's/.*slonbase-([0-9.]+)-macos.*/\1/' \
         | sort -t. -k1,1n -k2,2n -k3,3n \
@@ -88,6 +90,10 @@ xml_text() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\
 shell_word() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
 macos_install() {
+    # sudo keeps the caller's PATH on macOS, with folders that their account can write to: root
+    # runs only the system's own tools (Homebrew's are run by full path, as the user)
+    PATH=/usr/bin:/bin:/usr/sbin:/sbin
+    export PATH
     [ "$(uname -m)" = arm64 ] \
         || die "slonbase is built for Apple silicon only. On an Intel Mac use Docker: $BASE_URL/docs/installation/"
     MAC_USER=${SUDO_USER:-}
@@ -117,6 +123,11 @@ macos_install() {
     trap 'rm -rf "$TMP"' EXIT
     chmod 755 "$TMP"
 
+    # root writes here: a link would send what it writes somewhere else
+    for path in /usr/local /usr/local/bin "$BIN" /usr/local/share /usr/local/share/doc /usr/local/share/doc/slonbase; do
+        [ ! -L "$path" ] || die "$path is a symbolic link. Remove it and run this again."
+    done
+
     # ---- download and check, before anything changes
     say "Downloading slonbase"
     if [ -n "${SLONBASE_PACKAGE:-}" ]; then
@@ -125,12 +136,14 @@ macos_install() {
             *) die "on macOS, SLONBASE_PACKAGE is a macOS .tar.gz archive, not $SLONBASE_PACKAGE." ;;
         esac
     else
-        version=${SLONBASE_VERSION:-$(mac_newest_version)}
+        version=${SLONBASE_VERSION:-}
+        # (on its own line: a failed lookup stops here with its own message)
+        [ -n "$version" ] || version=$(mac_newest_version)
         [ -n "$version" ] || die "could not find a release with a macOS build. Set SLONBASE_VERSION, or see $BASE_URL/docs/installation/"
         name=slonbase-$version-macos-arm64.tar.gz
         from=${SLONBASE_DOWNLOAD_URL:-https://github.com/ayeshrodz/slonbase/releases/download}/v$version
-        curl -fsSL "$from/$name" -o "$TMP/$name" || die "could not download $from/$name"
-        curl -fsSL "$from/SHA256SUMS" -o "$TMP/SHA256SUMS" || die "could not download $from/SHA256SUMS"
+        curl -fsSL --proto-redir '=https' "$from/$name" -o "$TMP/$name" || die "could not download $from/$name"
+        curl -fsSL --proto-redir '=https' "$from/SHA256SUMS" -o "$TMP/SHA256SUMS" || die "could not download $from/SHA256SUMS"
         ( cd "$TMP" && grep -F "  $name" SHA256SUMS | shasum -a 256 -c - >/dev/null 2>&1 ) \
             || die "$name does not match SHA256SUMS. Nothing was installed."
         archive=$TMP/$name

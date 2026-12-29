@@ -317,6 +317,16 @@ With [Homebrew](https://brew.sh/) installed, run this from your own account:
 curl -fsSL https://slonbase.com/install.sh | sudo sh
 ```
 
+This install is meant for development on your own Mac. For a server, use Linux, where slonbase
+runs as a user of its own:
+
+- slonbase runs as **your** account, so its hooks and anyone who takes over the server can reach
+  what you can;
+- Homebrew's PostgreSQL lets every local account connect without a password, so on a shared Mac
+  others can read the database;
+- the download is checked against the release's `SHA256SUMS`, which catches a damaged file but not
+  a release that was tampered with (the Linux packages are signed).
+
 It downloads the newest release that has a macOS archive, checks it against `SHA256SUMS`, and:
 
 - installs PostgreSQL 16 with Homebrew, unless a `postgresql@15` or newer is already installed,
