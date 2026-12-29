@@ -339,13 +339,16 @@ made and served again, and an automation that changes 1,000 records.
 
 ```sh
 cd bench
-ADMIN_DATABASE_URL=... SLONBASE_BIN=../target/release/slonbase PG_PIDS="$(pgrep -x postgres)" node paths.mjs
-PATHS_BASELINE=published/2.8.5-paths/paths.json ADMIN_DATABASE_URL=... SLONBASE_BIN=... node paths.mjs
+export ADMIN_DATABASE_URL=... PG_PIDS="$(pgrep -x postgres)"
+SLONBASE_BIN=../target/release/slonbase node paths.mjs
+BENCH_RUNS=5 PATHS_BASELINE=published/2.8.5-paths/paths.json SLONBASE_BIN=... node paths.mjs
 ```
 
 It needs what `compare.sh` needs for slonbase (below, [running the comparison](#running-the-comparison)):
 a quiet machine, `hey`, and a role that may create databases. The settings `BENCH_RUNS`,
 `BENCH_DURATION`, `BENCH_WARMUP`, `SERVER_CPUS`, `LOAD_CPUS` and `HEY_BIN` are those of `run.sh`.
+PostgreSQL's processes usually belong to another user, so pin them yourself
+(`for p in $PG_PIDS; do sudo taskset -a -cp 0-2 $p; done`); the script says when they aren't.
 Results go to `results/paths.json`. The baseline of 2.8.5 is in
 [`published/2.8.5-paths/`](published/2.8.5-paths/); compare only runs made on the same machine.
 

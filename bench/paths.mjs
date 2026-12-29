@@ -47,6 +47,14 @@ function pin(pid, cpus) {
   }
 }
 
+function cpusOf(pid) {
+  try {
+    return /Cpus_allowed_list:\s*(\S+)/.exec(fs.readFileSync(`/proc/${pid}/status`, "utf8"))[1];
+  } catch {
+    return "";
+  }
+}
+
 const createCollection = (server, name, fields, type = "base") =>
   must(api(server, "POST", "/api/collections", { name, type, ...open, fields }), name);
 
@@ -110,6 +118,12 @@ async function seedLoad(server) {
       editor: pick("editors", i * 13),
     })),
   );
+  const expanded = await must(api(server, "GET", "/api/collections/articles/records?perPage=1&expand=author,category,editor"), "the expand");
+  if (!["author", "category", "editor"].every((name) => expanded.items[0]?.expand?.[name])) {
+    throw new Error("the relations weren't expanded");
+  }
+  const hooked = await createRecord(server, "hooked", { title: "check" });
+  if (hooked.title !== "check!") throw new Error("the create hook didn't run");
   await createCollection(server, "enriched", [text("title")]);
   await insert(server, "enriched", Array.from({ length: 1000 }, (_, i) => ({ title: `Row ${i}` })));
   const sample = await must(api(server, "GET", "/api/collections/enriched/records?perPage=1"), "the enriched list");
@@ -169,6 +183,11 @@ async function deletes(server, round) {
     const started = performance.now();
     await must(api(server, "DELETE", `/api/collections/${parents.name}/records/${id}`), "delete");
     times.push(performance.now() - started);
+  }
+  for (const child of [`notes${round}`, `links${round}`]) {
+    const url = `/api/collections/${child}/records?perPage=1&filter=${encodeURIComponent('parent != ""')}`;
+    const left = await must(api(server, "GET", url), child);
+    if (left.totalItems !== 0) throw new Error(`${left.totalItems} of ${child} still refer to a deleted record`);
   }
   return median(times);
 }
@@ -230,8 +249,11 @@ async function thumbnails(server, round) {
       Array.from({ length: 6 }, async () => {
         for (let url = queue.pop(); url; url = queue.pop()) {
           const res = await fetch(url);
-          if (!res.ok) throw new Error(`thumbnail: ${res.status}`);
-          await res.arrayBuffer();
+          const failed = res.headers.get("x-thumb-error");
+          if (!res.ok || failed) throw new Error(`thumbnail: ${res.status} ${failed ?? ""}`);
+          const image = Buffer.from(await res.arrayBuffer());
+          // (a PNG's width and height)
+          if (image.readUInt32BE(16) !== 200 || image.readUInt32BE(20) !== 200) throw new Error("not a 200x200 thumbnail");
         }
       }),
     );
@@ -299,10 +321,20 @@ async function main() {
   };
   try {
     pin(server.pid, serverCpus);
-    for (const pid of (process.env.PG_PIDS || "").split(/\s+/).filter(Boolean)) pin(pid, serverCpus);
+    const postgres = (process.env.PG_PIDS || "").split(/\s+/).filter(Boolean);
+    for (const pid of postgres) pin(pid, serverCpus);
+    const unpinned = postgres.filter((pid) => cpusOf(pid) !== serverCpus);
+    if (unpinned.length) {
+      console.error(`note: PostgreSQL's processes ${unpinned.join(" ")} aren't on CPUs ${serverCpus} (sudo taskset -a -cp ${serverCpus} <pid>)`);
+    }
     await must(api(server, "PATCH", "/api/settings", { rateLimits: { enabled: false }, batch: { enabled: true, maxRequests: 100, timeout: 60 } }), "settings");
     const wideId = await seedLoad(server);
     for (let round = 1; round <= runs; round++) {
+      // (the creates of the round before would otherwise slow the next ones)
+      for (const name of ["plain", "hooked"]) {
+        const res = await api(server, "DELETE", `/api/collections/${name}/truncate`);
+        if (res.status >= 300) throw new Error(`emptying ${name}: ${res.status} ${res.text}`);
+      }
       for (const scenario of loadScenarios(wideId)) {
         console.error(`  [${round}/${runs}] ${scenario[0]}`);
         const { rps, p99 } = await load(server, scenario);
@@ -316,6 +348,8 @@ async function main() {
       sample("30 thumbnails, served again", "ms", thumbs.served);
       sample("automation over 1,000 rows", "s", await automation(server, round));
     }
+    const wide = await must(api(server, "GET", `/api/collections/wide/records/${wideId}`), "the wide record");
+    if (!(wide.n3 > 42)) throw new Error("the updates of the wide record changed nothing");
   } finally {
     await stop(server);
   }
@@ -331,6 +365,9 @@ async function main() {
   fs.writeFileSync("results/paths.json", `${JSON.stringify(out, null, 2)}\n`);
 
   const baseline = process.env.PATHS_BASELINE && JSON.parse(fs.readFileSync(process.env.PATHS_BASELINE, "utf8"));
+  if (baseline && (baseline.runs !== runs || baseline.duration !== duration)) {
+    console.error(`note: the baseline is ${baseline.runs} runs of ${baseline.duration}, this one ${runs} of ${duration}`);
+  }
   const show = (n) => (n >= 100 ? Math.round(n).toLocaleString("en-US") : n.toFixed(1));
   console.log(`| Scenario | Unit | ${baseline ? `${baseline.version} | ` : ""}${version} |${baseline ? " Change |" : ""}`);
   console.log(`|---|---|${baseline ? "--:|--:|--:|" : "--:|"}`);
