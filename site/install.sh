@@ -161,7 +161,13 @@ confirm() { # confirm <what PostgreSQL will be used>
             n | N | no) break ;;
         esac
     done
+    cancelled
+}
+# what was changed to answer a question, and stays
+LEFT_BEHIND=
+cancelled() {
     say "Nothing was installed."
+    [ -z "$LEFT_BEHIND" ] || note "$LEFT_BEHIND"
     exit 0
 }
 
@@ -174,7 +180,10 @@ as_user() { # as_user <command...>
 }
 
 # over TCP, as slonbase connects: the server that is checked is the one that is used
-mac_psql() { as_user "$PG_PREFIX/bin/psql" -h 127.0.0.1 -X -qtA -v ON_ERROR_STOP=1 -d postgres "$@"; }
+# (with a time limit: what holds the port may never answer)
+mac_psql() {
+    as_user "$PG_PREFIX/bin/psql" -h 127.0.0.1 -X -qtA -v ON_ERROR_STOP=1 -d 'dbname=postgres connect_timeout=5' "$@"
+}
 
 # the newest release that has a macOS archive: a release goes out without one when no Mac was
 # free to build it. By version, not by date, so a late fix to an older line doesn't win. From the
@@ -253,13 +262,25 @@ macos_install() {
         if [ -z "${SLONBASE_DATABASE_URL:-}" ]; then
             installed=$(as_user "$BREW" list --formula -1 \
                 | grep -E '^postgresql@(1[5-9]|[2-9][0-9])$' | sed 's/^postgresql@//' | sort -n || true)
-            if [ -n "$installed" ]; then
+            if nc -z 127.0.0.1 5432 >/dev/null 2>&1; then
+                [ -n "$installed" ] \
+                    || die "a server that isn't Homebrew's PostgreSQL 15 or newer listens on port 5432. Set SLONBASE_DATABASE_URL to a database of yours, or stop that server. Nothing was installed."
+                PG_PREFIX=$(as_user "$BREW" --prefix "postgresql@$(printf '%s\n' "$installed" | tail -n 1)")
+                case $(mac_psql -c 'SHOW data_directory' 2>/dev/null || true) in
+                    /opt/homebrew/var/postgresql@*) ;;
+                    *) die "the server on port 5432 isn't Homebrew's PostgreSQL. Set SLONBASE_DATABASE_URL to a database of yours, or stop that server. Nothing was installed." ;;
+                esac
+                if [ -n "$PG_VERSION" ]; then
+                    running=$(mac_psql -c 'SHOW server_version_num')
+                    [ "$((running / 10000))" -eq "$PG_VERSION" ] \
+                        || die "the PostgreSQL on port 5432 is $((running / 10000)), not SLONBASE_PG_VERSION=$PG_VERSION. Stop it, or leave the variable out. Nothing was installed."
+                fi
+                planned="Homebrew's, already running"
+            elif [ -n "$installed" ]; then
                 if [ -n "$PG_VERSION" ] && ! printf '%s\n' "$installed" | grep -qx "$PG_VERSION"; then
                     die "SLONBASE_PG_VERSION=$PG_VERSION, but Homebrew's PostgreSQL $(printf '%s' "$installed" | tr '\n' ' ')is already installed. Leave it out, or install postgresql@$PG_VERSION yourself first."
                 fi
                 planned="Homebrew's, already installed"
-            elif nc -z 127.0.0.1 5432 >/dev/null 2>&1; then
-                planned="the server on port 5432"
             else
                 if [ -z "$PG_VERSION" ] && can_ask; then
                     choose "Which PostgreSQL should Homebrew install?" "PostgreSQL 16" "PostgreSQL 18"
@@ -481,7 +502,11 @@ PLIST_END
         note "Your configuration and data were left as they are."
     else
         note "Finish in the browser with the one-time link:  grep 'setup?token' $(shell_word "$DATA/slonbase.log")"
-        note "The setup wizard asks for the database. Enter:  $DATABASE_URL"
+        if [ -n "${SLONBASE_DATABASE_URL:-}" ]; then
+            note "The setup wizard asks for the database. Enter your connection URL."
+        else
+            note "The setup wizard asks for the database. Enter:  $DATABASE_URL"
+        fi
     fi
     # (with neither, no superuser is known to have it: it stays for the next run)
     if [ -s "$PWFILE" ] && { [ -n "$EMAIL" ] || [ "$CONFIGURED" = yes ]; }; then
@@ -564,11 +589,28 @@ pgdg_url() {
 }
 # asked before anything is installed: it serves only some releases (a system without curl yet
 # finds out when it installs)
-pgdg_available() { ! command -v curl >/dev/null 2>&1 || curl -fsSIL "$(pgdg_url)" >/dev/null 2>&1; }
+pgdg_available() { ! command -v curl >/dev/null 2>&1 || curl -fsSIL --connect-timeout 10 --max-time 20 "$(pgdg_url)" >/dev/null 2>&1; }
+
+# Root's own folder for what a rerun needs: only root may own it, as what is in it is trusted
+STATE_DIR=/var/lib/slonbase-install
+# there while an install of PostgreSQL 18 from postgresql.org isn't finished: with its repository
+# added, "the system's" PostgreSQL would be its newest
+PGDG_MARKER=$STATE_DIR/postgresql-18
+state_dir() {
+    if [ -e "$STATE_DIR" ] || [ -L "$STATE_DIR" ]; then
+        if [ -L "$STATE_DIR" ] || [ ! -d "$STATE_DIR" ] || [ "$(stat -c '%u %a' "$STATE_DIR")" != "0 700" ]; then
+            die "$STATE_DIR is not a folder that only root owns (mode 700). Remove it and run this again."
+        fi
+    else
+        ( umask 077 && mkdir "$STATE_DIR" )
+    fi
+}
 
 # Adds postgresql.org's repository, the way its download page does, and installs PostgreSQL 18
 install_pgdg() {
     note "Adding postgresql.org's package repository."
+    state_dir
+    : >"$PGDG_MARKER"
     if [ "$PM" = apt ]; then
         export DEBIAN_FRONTEND=noninteractive
         # (older postgresql-common imports the repository's key with gnupg)
@@ -673,14 +715,26 @@ if [ "$CONFIGURED" = no ] && can_ask; then
     ask_database
     DATABASE_URL=${SLONBASE_DATABASE_URL:-}
 fi
+if [ "$CONFIGURED" = no ] && [ -z "$DATABASE_URL" ] && [ -z "$PG_VERSION" ] && [ -f "$PGDG_MARKER" ]; then
+    note "Continuing an earlier install of PostgreSQL 18."
+    PG_VERSION=18
+fi
 PGDG=no
 PLANNED="your database"
+if [ -n "$DATABASE_URL" ] && [ -n "$PG_VERSION" ]; then
+    note "SLONBASE_PG_VERSION is not used with a database of yours."
+    PG_VERSION=
+fi
 if [ "$CONFIGURED" = no ] && [ -z "$DATABASE_URL" ] && have_server; then
     majors=$(server_majors)
     if [ -n "$PG_VERSION" ] && ! printf '%s\n' "$majors" | grep -qx "$PG_VERSION"; then
         die "SLONBASE_PG_VERSION=$PG_VERSION, but this machine already has PostgreSQL $(printf '%s' "$majors" | tr '\n' ' '). Leave it out, or use SLONBASE_DATABASE_URL."
     fi
     PLANNED="already on this machine"
+    running=$(pg -d postgres -c 'SHOW server_version_num' 2>/dev/null || true)
+    if [ -n "$PG_VERSION" ] && [ -n "$running" ] && [ "$((running / 10000))" -ne "$PG_VERSION" ]; then
+        die "the PostgreSQL that runs here is $((running / 10000)), not SLONBASE_PG_VERSION=$PG_VERSION. Leave it out, or use SLONBASE_DATABASE_URL. Nothing was installed."
+    fi
 fi
 
 # before anything is installed: a system whose PostgreSQL is older than 15 would end up with it
@@ -691,6 +745,7 @@ if [ "$CONFIGURED" = no ] && [ -z "$DATABASE_URL" ] && ! have_server; then
     # module streams: nothing changes there)
     if [ "$PM" = dnf ] && dnf module enable -y postgresql:16 >/dev/null 2>&1; then
         note "Chose the postgresql:16 module stream."
+        LEFT_BEHIND="The postgresql:16 module stream stays chosen (undo: dnf module reset postgresql)."
     fi
     candidate=$(pg_candidate)
     case $candidate in
@@ -698,7 +753,9 @@ if [ "$CONFIGURED" = no ] && [ -z "$DATABASE_URL" ] && ! have_server; then
     esac
     [ -z "$candidate" ] || note "PostgreSQL $candidate."
     PGDG_HAS_IT=no
-    [ "${candidate:-0}" = 18 ] || ! pgdg_available || PGDG_HAS_IT=yes
+    if [ "${candidate:-0}" != 18 ] && { [ "$PG_VERSION" = 18 ] || { [ -z "$PG_VERSION" ] && can_ask; }; }; then
+        ! pgdg_available || PGDG_HAS_IT=yes
+    fi
     if [ -z "$PG_VERSION" ] && [ "$PGDG_HAS_IT" = yes ] && can_ask; then
         if [ -z "$candidate" ] || [ "$candidate" -ge 15 ]; then
             choose "Which PostgreSQL should be installed?" "This system's${candidate:+ (PostgreSQL $candidate)}" \
@@ -707,14 +764,14 @@ if [ "$CONFIGURED" = no ] && [ -z "$DATABASE_URL" ] && ! have_server; then
         else
             choose "This system's PostgreSQL is $candidate, and slonbase needs 15 or newer." \
                 "PostgreSQL 18, from postgresql.org (adds its package repository)" "Stop here"
-            [ "$CHOICE" = 1 ] || { say "Nothing was installed." && exit 0; }
+            [ "$CHOICE" = 1 ] || cancelled
             PG_VERSION=18
         fi
     fi
     if [ -z "$PG_VERSION" ] || [ "$PG_VERSION" = "$candidate" ]; then
         if [ -n "$candidate" ]; then
             [ "$candidate" -ge 15 ] \
-                || die "this system installs PostgreSQL $candidate, and slonbase needs 15 or newer. Nothing was installed. $PG_ADVICE Or set SLONBASE_PG_VERSION=18."
+                || die "this system installs PostgreSQL $candidate, and slonbase needs 15 or newer. Nothing was installed. $PG_ADVICE Where postgresql.org has packages for this system, SLONBASE_PG_VERSION=18 installs one."
             PLANNED="PostgreSQL $candidate, this system's"
         else
             note "Could not tell which version it is; it is checked again once it runs."
@@ -807,7 +864,8 @@ else
         if [ -n "$major" ] && [ -x "/usr/pgsql-$major/bin/postgresql-$major-setup" ]; then
             PG_SERVICE=postgresql-$major
             PG_STATUS=$PG_SERVICE
-            if [ "$HAD_SERVER" = no ] && [ ! -s "/var/lib/pgsql/$major/data/PG_VERSION" ]; then
+            # (also when an earlier run stopped between installing it and this)
+            if { [ "$HAD_SERVER" = no ] || [ -f "$PGDG_MARKER" ]; } && [ ! -s "/var/lib/pgsql/$major/data/PG_VERSION" ]; then
                 "/usr/pgsql-$major/bin/postgresql-$major-setup" initdb
             fi
         fi
@@ -830,20 +888,15 @@ else
     shown=$(pg -d postgres -c 'SHOW server_version')
     [ "$version" -ge 150000 ] 2>/dev/null \
         || die "PostgreSQL $shown is older than 15, which slonbase needs. $PG_ADVICE"
+    [ -z "$PG_VERSION" ] || [ "$((version / 10000))" -eq "$PG_VERSION" ] \
+        || die "the PostgreSQL that answers is $shown, not SLONBASE_PG_VERSION=$PG_VERSION. Leave it out, or use SLONBASE_DATABASE_URL."
     note "PostgreSQL $shown is running."
 
     say "Creating the database role and database"
     # not in /etc/slonbase, which the package gives to the slonbase user (and so does the service
     # that is already running): root writes and reads this file, so only root may own its folder
-    STATE_DIR=/var/lib/slonbase-install
     STATE=$STATE_DIR/install.env
-    if [ -e "$STATE_DIR" ] || [ -L "$STATE_DIR" ]; then
-        if [ -L "$STATE_DIR" ] || [ ! -d "$STATE_DIR" ] || [ "$(stat -c '%u %a' "$STATE_DIR")" != "0 700" ]; then
-            die "$STATE_DIR is not a folder that only root owns (mode 700). Remove it and run this again."
-        fi
-    else
-        ( umask 077 && mkdir "$STATE_DIR" )
-    fi
+    state_dir
     [ ! -L "$STATE" ] || die "$STATE is a symbolic link. Remove it and run this again."
     if [ ! -e "$STATE" ] && [ -f /etc/slonbase/install.env ]; then
         # the slonbase service user can write there, so its content is not trusted
@@ -975,6 +1028,9 @@ elif [ "$CONFIGURED" = yes ]; then
 else
     note "Finish in the browser with the one-time link:"
     note "    journalctl -u slonbase | grep 'setup?token'"
+    if [ -n "${SLONBASE_DATABASE_URL:-}" ]; then
+        note "The setup wizard asks for the database. Enter your connection URL."
+    fi
     if [ -n "$DB_PASSWORD" ]; then
         note "The setup wizard asks for the database. Enter:"
         note "    $DATABASE_URL"

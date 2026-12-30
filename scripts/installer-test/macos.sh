@@ -80,6 +80,18 @@ grep -q "Nothing was installed" "$work/no.log" || { cat "$work/no.log"; fail "it
 [ ! -e "$config" ] || fail "a configuration was written"
 echo "ok: nothing installed"
 
+step "F1b. a server that isn't Homebrew's holds port 5432: nothing is installed"
+python3 -c 'import socket,time; s=socket.create_server(("127.0.0.1",5432)); time.sleep(600)' &
+listener=$!
+sleep 2
+status=0
+installer SLONBASE_EMAIL=a@example.com >"$work/port.log" 2>&1 || status=$?
+kill "$listener"
+[ "$status" -ne 0 ] || { cat "$work/port.log"; fail "the installer went on"; }
+grep -q "Nothing was installed" "$work/port.log" || { cat "$work/port.log"; fail "no explanation"; }
+[ ! -e /usr/local/bin/slonbase ] || fail "a binary was installed"
+echo "ok: refused, nothing installed"
+
 step "C. a fresh install"
 # tools of the same names in a folder of the user's, first in PATH: root must not run them
 mkdir "$work/shadow"

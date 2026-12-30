@@ -68,7 +68,13 @@ SYSTEMCTL
     chmod 755 /usr/local/bin/service /usr/local/bin/systemctl
 fi
 
-run="env SLONBASE_PACKAGE=$PKG sh /src/site/install.sh"
+# piped, as in the documented command: nothing in the script may read the rest of it as input
+piped="cat /src/site/install.sh | sh"
+export SLONBASE_PACKAGE="$PKG"
+remove_slonbase() {
+    if [ -d /etc/dpkg/dpkg.cfg.d ]; then apt-get purge -y -q slonbase >/dev/null; else rpm -e slonbase; fi
+    rm -rf /var/lib/slonbase-install
+}
 
 nothing_installed() {
     if installed slonbase || installed "$server_package" || installed postgresql-18 || installed postgresql18-server; then
@@ -78,7 +84,7 @@ nothing_installed() {
 }
 
 step "A. a version that can't be had"
-if SLONBASE_PG_VERSION=12 SLONBASE_EMAIL=a@example.com $run >/tmp/a.log 2>&1; then
+if SLONBASE_PG_VERSION=12 SLONBASE_EMAIL=a@example.com sh -c "$piped" >/tmp/a.log 2>&1; then
     cat /tmp/a.log; fail "the installer accepted PostgreSQL 12"
 fi
 grep -q 'SLONBASE_PG_VERSION' /tmp/a.log || { cat /tmp/a.log; fail "no explanation"; }
@@ -91,7 +97,7 @@ if [ "$system" -ne 18 ] && [ -f /etc/fedora-release ] \
     && ! curl -fsSIL "https://download.postgresql.org/pub/repos/yum/reporpms/F-$(. /etc/os-release && echo "$VERSION_ID")-$(uname -m)/pgdg-fedora-repo-latest.noarch.rpm" >/dev/null 2>&1; then
     wanted=$system
     step "A2. no PostgreSQL 18 for this system: asking for it installs nothing"
-    if SLONBASE_PG_VERSION=18 SLONBASE_EMAIL=a@example.com $run >/tmp/a2.log 2>&1; then
+    if SLONBASE_PG_VERSION=18 SLONBASE_EMAIL=a@example.com sh -c "$piped" >/tmp/a2.log 2>&1; then
         cat /tmp/a2.log; fail "the installer went on"
     fi
     grep -q 'postgresql.org has no' /tmp/a2.log || { cat /tmp/a2.log; fail "no explanation"; }
@@ -114,10 +120,56 @@ step "B. no to the summary"
 set -- "Choice [1]" ""
 [ -z "$version_question" ] || set -- "$@" "$version_question" "$version_answer"
 answer "$@" "Superuser email" owner@example.com "Password (Enter" "" "Continue? [Y/n]" n \
-    -- $run >/tmp/b.log 2>&1 || { cat /tmp/b.log; fail "cancelling failed"; }
+    -- sh -c "$piped" >/tmp/b.log 2>&1 || { cat /tmp/b.log; fail "cancelling failed"; }
 grep -q 'Nothing was installed' /tmp/b.log || { cat /tmp/b.log; fail "it didn't say it stopped"; }
 nothing_installed
 echo "ok: nothing installed"
+
+step "B2. a database of one's own: its URL is typed unseen and not printed back"
+answer "Choice [1]" 2 "Connection URL" "postgres://u:typed-secret-1@127.0.0.1:1/x" "Superuser email" "" \
+    "Continue? [Y/n]" "" -- sh -c "$piped" >/tmp/b2.log 2>&1 || { cat /tmp/b2.log; fail "the install failed"; }
+if grep -q typed-secret-1 /tmp/b2.log; then cat /tmp/b2.log; fail "the URL was shown"; fi
+grep -q 'Enter your connection URL' /tmp/b2.log || { cat /tmp/b2.log; fail "the wizard's question isn't mentioned"; }
+if installed "$server_package"; then fail "a server was installed"; fi
+remove_slonbase
+echo "ok: typed unseen, no server installed"
+
+step "B3. SLONBASE_YES=1 asks nothing on a terminal"
+answer -- sh -c "export SLONBASE_YES=1 SLONBASE_DATABASE_URL=postgres://u:p@127.0.0.1:1/x; $piped" >/tmp/b3.log 2>&1 \
+    || { cat /tmp/b3.log; fail "the install failed"; }
+if grep -q 'Choice \[1\]\|Superuser email\|Continue?' /tmp/b3.log; then cat /tmp/b3.log; fail "it asked"; fi
+remove_slonbase
+echo "ok: nothing asked"
+
+# where 18 comes from postgresql.org: a run that fails there is continued with 18, not with the
+# newest PostgreSQL the added repository has
+if [ "$wanted" = 18 ] && [ "$system" != 18 ]; then
+    step "B4. a rerun after PostgreSQL 18 failed to install keeps to 18"
+    mkdir -p /tmp/stub
+    for pm in apt-get dnf; do
+        real=$(command -v "$pm") || continue
+        cat >"/tmp/stub/$pm" <<STUB
+#!/bin/sh
+case " \$* " in *" postgresql-18 "* | *" postgresql18-server "*) echo "stub: no" >&2; exit 100 ;; esac
+exec $real "\$@"
+STUB
+        chmod 755 "/tmp/stub/$pm"
+    done
+    if PATH="/tmp/stub:$PATH" SLONBASE_PG_VERSION=18 SLONBASE_EMAIL=a@example.com sh -c "$piped" >/tmp/b4.log 2>&1; then
+        cat /tmp/b4.log; fail "the installer succeeded without PostgreSQL"
+    fi
+    answer "Choice [1]" "" "Superuser email" owner@example.com "Password (Enter" "" "Continue? [Y/n]" n \
+        -- sh -c "$piped" >/tmp/b4b.log 2>&1 || { cat /tmp/b4b.log; fail "the rerun failed"; }
+    grep -q 'PostgreSQL:  PostgreSQL 18, from postgresql.org' /tmp/b4b.log \
+        || { cat /tmp/b4b.log; fail "the rerun doesn't keep to PostgreSQL 18"; }
+    remove_slonbase
+    # the repository that run added would change what the steps below are offered
+    if [ -d /etc/apt/sources.list.d ]; then
+        rm -f /etc/apt/sources.list.d/pgdg.list /etc/apt/sources.list.d/pgdg.sources
+        apt-get update -q >/dev/null
+    fi
+    echo "ok: the rerun keeps to 18"
+fi
 
 step "C. PostgreSQL $wanted and a chosen password"
 set -- "Choice [1]" ""
@@ -127,7 +179,7 @@ answer "$@" \
     "Password (Enter" short "Password (Enter" chosen-password-1 "Password again" different-password-1 \
     "Password (Enter" chosen-password-1 "Password again" chosen-password-1 \
     "Continue? [Y/n]" "" \
-    -- $run >/tmp/c.log 2>&1 || { cat /tmp/c.log; cat /tmp/pg.log 2>/dev/null; fail "the install failed"; }
+    -- sh -c "$piped" >/tmp/c.log 2>&1 || { cat /tmp/c.log; cat /tmp/pg.log 2>/dev/null; fail "the install failed"; }
 if grep -q 'chosen-password-1\|different-password-1' /tmp/c.log; then cat /tmp/c.log; fail "a password was shown"; fi
 running=$(su postgres -s /bin/sh -c "psql -X -qtA -d postgres -c 'SHOW server_version_num'")
 [ "$((running / 10000))" -eq "$wanted" ] || { cat /tmp/c.log; fail "PostgreSQL $running, not $wanted"; }
@@ -145,7 +197,7 @@ pkill -f 'slonbase serve' || true
 echo "ok: PostgreSQL $wanted, and the chosen password signs in"
 
 step "D. a rerun asks nothing"
-answer -- $run >/tmp/d.log 2>&1 || { cat /tmp/d.log; fail "the rerun failed"; }
+answer -- sh -c "$piped" >/tmp/d.log 2>&1 || { cat /tmp/d.log; fail "the rerun failed"; }
 grep -q 'already set up' /tmp/d.log || { cat /tmp/d.log; fail "it didn't see the install"; }
 if grep -q 'Choice \[1\]\|Continue?' /tmp/d.log; then cat /tmp/d.log; fail "it asked again"; fi
 echo "ok"
