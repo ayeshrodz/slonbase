@@ -122,7 +122,13 @@ ask_superuser() {
             case $ANSWER in
                 '') return ;;
                 *[[:space:]]* | *@*@*) ;;
-                ?*@?*) SLONBASE_EMAIL=$ANSWER && break ;;
+                ?*@?*)
+                    # setup's limit
+                    if [ "$(printf '%s' "$ANSWER" | wc -c)" -le 255 ]; then
+                        SLONBASE_EMAIL=$ANSWER
+                        break
+                    fi
+                    ;;
             esac
             tty_say "That is not an email address."
         done
@@ -275,12 +281,21 @@ macos_install() {
                 [ -n "$installed" ] \
                     || die "a server that isn't Homebrew's PostgreSQL 15 or newer listens on port 5432. Set SLONBASE_DATABASE_URL to a database of yours, or stop that server. Nothing was installed."
                 PG_PREFIX=$(as_user "$BREW" --prefix "postgresql@$(printf '%s\n' "$installed" | tail -n 1)")
+                tries=0
+                until mac_psql -c 'SELECT 1' >/dev/null 2>&1; do
+                    tries=$((tries + 1))
+                    [ "$tries" -lt 10 ] \
+                        || die "the server on port 5432 does not let $MAC_USER in. If it is Homebrew's PostgreSQL, check brew services list; otherwise stop it, or set SLONBASE_DATABASE_URL to a database of yours. Nothing was installed."
+                    sleep 1
+                done
                 case $(mac_psql -c 'SHOW data_directory' 2>/dev/null || true) in
                     /opt/homebrew/var/postgresql@*) ;;
                     *) die "the server on port 5432 isn't Homebrew's PostgreSQL. Set SLONBASE_DATABASE_URL to a database of yours, or stop that server. Nothing was installed." ;;
                 esac
+                running=$(mac_psql -c 'SHOW server_version_num')
+                [ "$((running / 10000))" -ge 15 ] \
+                    || die "the PostgreSQL on port 5432 is $((running / 10000)), and slonbase needs 15 or newer. Stop it, or set SLONBASE_DATABASE_URL. Nothing was installed."
                 if [ -n "$PG_VERSION" ]; then
-                    running=$(mac_psql -c 'SHOW server_version_num')
                     [ "$((running / 10000))" -eq "$PG_VERSION" ] \
                         || die "the PostgreSQL on port 5432 is $((running / 10000)), not SLONBASE_PG_VERSION=$PG_VERSION. Stop it, or leave the variable out. Nothing was installed."
                 fi
@@ -450,7 +465,7 @@ macos_install() {
         as_user "$BIN" setup --config "$CONFIG" \
             --storage-path "$DATA/storage" --backups-path "$DATA/backups" \
             --hooks-dir "$DATA/hooks" --migrations-dir "$DATA/migrations" \
-            --projects-path "$DATA/projects" --email "$EMAIL"
+            --projects-path "$DATA/projects" --email="$EMAIL"
         as_user rm -f "$STATE"
         # setup took the given one, so one kept from a failed attempt is no longer it. Only now:
         # until setup succeeds, the kept one may be the superuser's
@@ -748,6 +763,14 @@ if [ "$CONFIGURED" = no ] && [ -z "$DATABASE_URL" ] && have_server; then
     if [ -n "$PG_VERSION" ] && [ -n "$running" ] && [ "$((running / 10000))" -ne "$PG_VERSION" ]; then
         die "the PostgreSQL that runs here is $((running / 10000)), not SLONBASE_PG_VERSION=$PG_VERSION. $PG_HINT, or use SLONBASE_DATABASE_URL. Nothing was installed."
     fi
+    # the server that answers, or else the newest one installed
+    if [ -n "$running" ]; then
+        newest=$((running / 10000))
+    else
+        newest=$(printf '%s\n' "$majors" | sort -n | tail -n 1)
+    fi
+    [ "${newest:-15}" -ge 15 ] \
+        || die "the PostgreSQL on this machine is $newest, and slonbase needs 15 or newer. $PG_ADVICE Nothing was installed."
 fi
 
 # before anything is installed: a system whose PostgreSQL is older than 15 would end up with it
@@ -1008,7 +1031,7 @@ if [ -n "$EMAIL" ]; then
         run_as slonbase slonbase setup --config "$CONFIG" \
             --storage-path /var/lib/slonbase/storage --backups-path /var/lib/slonbase/backups \
             --hooks-dir /var/lib/slonbase/hooks --migrations-dir /var/lib/slonbase/migrations \
-            --projects-path /var/lib/slonbase/projects --email "$EMAIL"
+            --projects-path /var/lib/slonbase/projects --email="$EMAIL"
     )
     # the password is in the configuration now
     rm -rf /var/lib/slonbase-install

@@ -91,6 +91,21 @@ grep -q 'SLONBASE_PG_VERSION' /tmp/a.log || { cat /tmp/a.log; fail "no explanati
 nothing_installed
 echo "ok: refused, nothing installed"
 
+if [ "$system" -lt 15 ]; then
+    step "A1. an old PostgreSQL that is already running: nothing is installed"
+    apt-get install -y -q postgresql >/dev/null
+    service postgresql start >/dev/null
+    if SLONBASE_EMAIL=a@example.com sh -c "$piped" >/tmp/a1.log 2>&1; then
+        cat /tmp/a1.log; fail "the installer accepted it"
+    fi
+    grep -q 'needs 15 or newer' /tmp/a1.log || { cat /tmp/a1.log; fail "no explanation"; }
+    if installed slonbase; then cat /tmp/a1.log; fail "slonbase was installed first"; fi
+    service postgresql stop >/dev/null
+    apt-get purge -y -q 'postgresql*' >/dev/null
+    rm -rf /var/lib/postgresql /etc/postgresql
+    echo "ok: refused, nothing installed"
+fi
+
 # postgresql.org drops a Fedora release some time after Fedora does
 wanted=18
 if [ "$system" -ne 18 ] && [ -f /etc/fedora-release ] \
@@ -177,7 +192,8 @@ step "C. PostgreSQL $wanted and a chosen password"
 set -- "Choice [1]" ""
 [ -z "$version_question" ] || set -- "$@" "$version_question" "$version_answer"
 answer "$@" \
-    "Superuser email" not-an-email "Superuser email" owner@example.com \
+    "Superuser email" not-an-email "Superuser email" "$(printf '%0250d' 0)@example.com" \
+    "Superuser email" -owner@example.com \
     "Password (Enter" short "Password (Enter" "$(printf '%073d' 0)" "Password (Enter" chosen-password-1 "Password again" different-password-1 \
     "Password (Enter" chosen-password-1 "Password again" chosen-password-1 \
     "Continue? [Y/n]" "" \
@@ -193,7 +209,7 @@ until curl -fsS http://127.0.0.1:8090/api/health >/dev/null 2>&1; do
 done
 curl -fsS -X POST http://127.0.0.1:8090/api/collections/_superusers/auth-with-password \
     -H 'content-type: application/json' \
-    -d '{"identity":"owner@example.com","password":"chosen-password-1"}' | grep -q '"token"' \
+    -d '{"identity":"-owner@example.com","password":"chosen-password-1"}' | grep -q '"token"' \
     || fail "the chosen password doesn't sign in"
 pkill -f 'slonbase serve' || true
 echo "ok: PostgreSQL $wanted, and the chosen password signs in"
