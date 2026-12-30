@@ -16,9 +16,15 @@
 # /usr/local/bin, keeps the configuration and the data in ~/slonbase of the user who ran sudo,
 # and starts slonbase with a launchd agent of that user. Run it again to upgrade.
 #
-# Settings (environment variables, all optional):
-#   SLONBASE_EMAIL          the first superuser's email (asked for when there is a terminal)
+# On a new install with a terminal it asks first, one step at a time, and installs nothing until
+# the summary is confirmed. Without a terminal, or with SLONBASE_YES=1, it takes the defaults.
+#
+# Settings (environment variables, all optional; a set one is not asked for):
+#   SLONBASE_YES=1          ask nothing
+#   SLONBASE_EMAIL          the first superuser's email
 #   SLONBASE_PASSWORD       its password (default: a generated one, shown at the end)
+#   SLONBASE_PG_VERSION     the PostgreSQL to install when there is none: 18, or the system's own
+#                           (the distribution's; 16 with Homebrew)
 #   SLONBASE_DATABASE_URL   use this PostgreSQL database instead of installing one here,
 #                           e.g. postgres://user:pass@db.example.com:5432/app?sslmode=require
 #   SLONBASE_DB_USER        the local role to create (default: slonbase)
@@ -49,6 +55,115 @@ for _name in "$DB_USER" "$DB_NAME"; do
 done
 
 random_hex() { od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'; }
+
+PG_VERSION=${SLONBASE_PG_VERSION:-}
+case $PG_VERSION in
+    *[!0-9]*) die "SLONBASE_PG_VERSION is a major version, such as 18, not \"$PG_VERSION\"." ;;
+esac
+
+# ------------------------------------------------------------------ questions
+# Asked on the terminal (the script itself arrives on standard input). An answer is kept in the
+# SLONBASE_ variable it stands for, so what follows treats both the same.
+can_ask() { [ "${SLONBASE_YES:-}" != 1 ] && (: </dev/tty) 2>/dev/null; }
+tty_say() { printf '%s\n' "$*" >/dev/tty; }
+ask() { # ask <prompt>: sets ANSWER, and fails when the input has ended
+    printf '%s' "$1" >/dev/tty
+    IFS= read -r ANSWER </dev/tty || { ANSWER=; return 1; }
+}
+ask_hidden() { # like ask, without showing what is typed
+    trap 'stty echo </dev/tty; exit 130' INT TERM
+    stty -echo </dev/tty
+    _status=0
+    ask "$1" || _status=$?
+    stty echo </dev/tty
+    trap - INT TERM
+    tty_say ""
+    return "$_status"
+}
+choose() { # choose <title> <the recommended choice> <the other>: sets CHOICE to 1 or 2
+    tty_say ""
+    tty_say "$1"
+    tty_say "  1) $2 (recommended)"
+    tty_say "  2) $3"
+    while :; do
+        ask "Choice [1]: " || die "no answer. Nothing was installed."
+        case $ANSWER in
+            '' | 1) CHOICE=1 && return ;;
+            2) CHOICE=2 && return ;;
+        esac
+        tty_say "Answer 1 or 2."
+    done
+}
+
+ask_database() {
+    [ -z "${SLONBASE_DATABASE_URL:-}" ] || return 0
+    choose "PostgreSQL: where should slonbase keep its data?" \
+        "In PostgreSQL on this machine" "In a database I already have"
+    [ "$CHOICE" = 2 ] || return 0
+    while :; do
+        ask_hidden "Connection URL (postgres://user:password@host:port/database): " \
+            || die "no answer. Nothing was installed."
+        case $ANSWER in
+            postgres://?* | postgresql://?*) SLONBASE_DATABASE_URL=$ANSWER && return ;;
+        esac
+        tty_say "That is not a PostgreSQL URL."
+    done
+}
+
+ask_superuser() {
+    if [ -z "${SLONBASE_EMAIL:-}" ]; then
+        tty_say ""
+        while :; do
+            ask "Superuser email (Enter to create it later, in the browser): " \
+                || die "no answer. Nothing was installed."
+            case $ANSWER in
+                '') return ;;
+                *[!\ ]@?*.?*) SLONBASE_EMAIL=$ANSWER && break ;;
+            esac
+            tty_say "That is not an email address."
+        done
+    fi
+    [ -z "${SLONBASE_PASSWORD:-}" ] || return 0
+    while :; do
+        ask_hidden "Password (Enter to have one generated): " || die "no answer. Nothing was installed."
+        [ -n "$ANSWER" ] || return 0
+        if [ "${#ANSWER}" -lt 10 ]; then
+            tty_say "Use at least 10 characters."
+            continue
+        fi
+        _first=$ANSWER
+        ask_hidden "Password again: " || die "no answer. Nothing was installed."
+        if [ "$ANSWER" = "$_first" ]; then
+            # (not exported: setup gets it in its own variable)
+            unset SLONBASE_PASSWORD
+            SLONBASE_PASSWORD=$ANSWER
+            return
+        fi
+        tty_say "The two differ."
+    done
+}
+
+confirm() { # confirm <what PostgreSQL will be used>
+    tty_say ""
+    tty_say "Ready to install:"
+    tty_say "  PostgreSQL:  $1"
+    if [ -z "${SLONBASE_EMAIL:-}" ]; then
+        tty_say "  Superuser:   created later, in the browser"
+    elif [ -n "${SLONBASE_PASSWORD:-}" ]; then
+        tty_say "  Superuser:   $SLONBASE_EMAIL, with your password"
+    else
+        tty_say "  Superuser:   $SLONBASE_EMAIL, with a generated password"
+    fi
+    while :; do
+        ask "Continue? [Y/n] " || ANSWER=n
+        case $ANSWER in
+            '' | y | Y | yes) return ;;
+            n | N | no) break ;;
+        esac
+    done
+    say "Nothing was installed."
+    exit 0
+}
 
 # ------------------------------------------------------------------ macOS
 # Homebrew and slonbase belong to the user who ran sudo: only /usr/local is written as root.
@@ -131,6 +246,40 @@ macos_install() {
         [ ! -L "$path" ] || die "$path is a symbolic link. Remove it and run this again."
     done
 
+    # ---- the choices, before anything is downloaded or changed
+    if [ "$CONFIGURED" = no ]; then
+        ! can_ask || ask_database
+        planned="your database"
+        if [ -z "${SLONBASE_DATABASE_URL:-}" ]; then
+            installed=$(as_user "$BREW" list --formula -1 \
+                | grep -E '^postgresql@(1[5-9]|[2-9][0-9])$' | sed 's/^postgresql@//' | sort -n || true)
+            if [ -n "$installed" ]; then
+                if [ -n "$PG_VERSION" ] && ! printf '%s\n' "$installed" | grep -qx "$PG_VERSION"; then
+                    die "SLONBASE_PG_VERSION=$PG_VERSION, but Homebrew's PostgreSQL $(printf '%s' "$installed" | tr '\n' ' ')is already installed. Leave it out, or install postgresql@$PG_VERSION yourself first."
+                fi
+                planned="Homebrew's, already installed"
+            elif nc -z 127.0.0.1 5432 >/dev/null 2>&1; then
+                planned="the server on port 5432"
+            else
+                if [ -z "$PG_VERSION" ] && can_ask; then
+                    choose "Which PostgreSQL should Homebrew install?" "PostgreSQL 16" "PostgreSQL 18"
+                    PG_VERSION=16
+                    [ "$CHOICE" = 1 ] || PG_VERSION=18
+                fi
+                PG_VERSION=${PG_VERSION:-16}
+                case $PG_VERSION in
+                    16 | 18) ;;
+                    *) die "SLONBASE_PG_VERSION can be 16 or 18 here, not $PG_VERSION." ;;
+                esac
+                planned="PostgreSQL $PG_VERSION, installed with Homebrew"
+            fi
+        fi
+        if can_ask; then
+            ask_superuser
+            confirm "$planned"
+        fi
+    fi
+
     # ---- download and check, before anything changes
     say "Downloading slonbase"
     if [ -n "${SLONBASE_PACKAGE:-}" ]; then
@@ -182,7 +331,8 @@ macos_install() {
         say "Using the PostgreSQL database from SLONBASE_DATABASE_URL"
     else
         formula=$(as_user "$BREW" list --formula -1 \
-            | grep -E '^postgresql@(1[5-9]|[2-9][0-9])$' | sort -t@ -k2,2n | tail -n 1 || true)
+            | grep -E '^postgresql@(1[5-9]|[2-9][0-9])$' | grep -E "@${PG_VERSION:-[0-9]+}\$" \
+            | sort -t@ -k2,2n | tail -n 1 || true)
         if nc -z 127.0.0.1 5432 >/dev/null 2>&1; then
             [ -n "$formula" ] \
                 || die "a server that isn't Homebrew's PostgreSQL 15 or newer listens on port 5432. Set SLONBASE_DATABASE_URL to a database of yours, or stop that server."
@@ -190,7 +340,7 @@ macos_install() {
             PG_PREFIX=$(as_user "$BREW" --prefix "$formula")
         else
             if [ -z "$formula" ]; then
-                formula=postgresql@16
+                formula=postgresql@$PG_VERSION
                 say "Installing PostgreSQL ($formula, with Homebrew)"
                 as_user "$BREW" install "$formula"
             else
@@ -208,6 +358,8 @@ macos_install() {
         version_num=$(mac_psql -c 'SHOW server_version_num')
         [ "$version_num" -ge 150000 ] 2>/dev/null \
             || die "the PostgreSQL that answers is older than 15, which slonbase needs. Use SLONBASE_DATABASE_URL."
+        [ -z "$PG_VERSION" ] || [ "$((version_num / 10000))" -eq "$PG_VERSION" ] \
+            || die "the PostgreSQL on port 5432 is $((version_num / 10000)), not SLONBASE_PG_VERSION=$PG_VERSION. Stop it, or leave the variable out."
         # another server may hold the port (Postgres.app, a container): only Homebrew's is written to
         case $(mac_psql -c 'SHOW data_directory' 2>/dev/null || true) in
             /opt/homebrew/var/postgresql@*) ;;
@@ -237,10 +389,6 @@ macos_install() {
     # ---- first superuser
     EMAIL=${SLONBASE_EMAIL:-}
     [ "$CONFIGURED" = yes ] && EMAIL=
-    if [ "$CONFIGURED" = no ] && [ -z "$EMAIL" ] && (: </dev/tty) 2>/dev/null; then
-        printf '\nEmail for the first superuser: ' >/dev/tty
-        read -r EMAIL </dev/tty || EMAIL=
-    fi
     as_user mkdir -p "$DATA" "$MAC_HOME/Library/LaunchAgents"
     # the log (with the setup link), backups and files are for this user only, as on Linux
     [ "$CONFIGURED" = yes ] || as_user chmod 700 "$DATA"
@@ -391,6 +539,50 @@ run_as() { # run_as <user> <command...>
 
 pg() { run_as postgres psql -X -qtA -v ON_ERROR_STOP=1 "$@"; }
 
+# the majors of the PostgreSQL servers installed here
+server_majors() {
+    for _bin in /usr/lib/postgresql/*/bin/postgres /usr/pgsql-*/bin/postgres /usr/bin/postgres; do
+        [ -x "$_bin" ] || continue
+        "$_bin" --version | sed -n 's/^postgres (PostgreSQL) \([0-9]*\).*/\1/p'
+    done
+}
+
+# where postgresql.org keeps what install_pgdg needs for this system
+pgdg_url() {
+    (
+        # shellcheck disable=SC1091
+        . /etc/os-release
+        _rpms=https://download.postgresql.org/pub/repos/yum/reporpms
+        if [ "$PM" = apt ]; then
+            echo "https://apt.postgresql.org/pub/repos/apt/dists/${VERSION_CODENAME:-unknown}-pgdg/Release"
+        elif [ "$ID" = fedora ]; then
+            echo "$_rpms/F-$VERSION_ID-$(uname -m)/pgdg-fedora-repo-latest.noarch.rpm"
+        else
+            echo "$_rpms/EL-${VERSION_ID%%.*}-$(uname -m)/pgdg-redhat-repo-latest.noarch.rpm"
+        fi
+    )
+}
+# asked before anything is installed: it serves only some releases (a system without curl yet
+# finds out when it installs)
+pgdg_available() { ! command -v curl >/dev/null 2>&1 || curl -fsSIL "$(pgdg_url)" >/dev/null 2>&1; }
+
+# Adds postgresql.org's repository, the way its download page does, and installs PostgreSQL 18
+install_pgdg() {
+    note "Adding postgresql.org's package repository."
+    if [ "$PM" = apt ]; then
+        export DEBIAN_FRONTEND=noninteractive
+        # (older postgresql-common imports the repository's key with gnupg)
+        install_packages --no-install-recommends postgresql-common ca-certificates gnupg
+        /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y </dev/null
+        install_packages postgresql-18
+    else
+        dnf install -y "$(pgdg_url)"
+        # the distribution's module would hide postgresql.org's packages (Fedora has none)
+        dnf -qy module disable postgresql >/dev/null 2>&1 || true
+        install_packages postgresql18-server
+    fi
+}
+
 download_failed() { # download_failed <file with the package manager's errors>
     if [ "$PM" = apt ]; then
         grep -Eq '^E: (Failed to fetch|Unable to fetch some archives)' "$1"
@@ -476,6 +668,21 @@ pg_candidate() {
     fi
 }
 
+# ------------------------------------------------------------------ the choices
+if [ "$CONFIGURED" = no ] && can_ask; then
+    ask_database
+    DATABASE_URL=${SLONBASE_DATABASE_URL:-}
+fi
+PGDG=no
+PLANNED="your database"
+if [ "$CONFIGURED" = no ] && [ -z "$DATABASE_URL" ] && have_server; then
+    majors=$(server_majors)
+    if [ -n "$PG_VERSION" ] && ! printf '%s\n' "$majors" | grep -qx "$PG_VERSION"; then
+        die "SLONBASE_PG_VERSION=$PG_VERSION, but this machine already has PostgreSQL $(printf '%s' "$majors" | tr '\n' ' '). Leave it out, or use SLONBASE_DATABASE_URL."
+    fi
+    PLANNED="already on this machine"
+fi
+
 # before anything is installed: a system whose PostgreSQL is older than 15 would end up with it
 # installed and the install dead at the version check
 if [ "$CONFIGURED" = no ] && [ -z "$DATABASE_URL" ] && ! have_server; then
@@ -487,13 +694,45 @@ if [ "$CONFIGURED" = no ] && [ -z "$DATABASE_URL" ] && ! have_server; then
     fi
     candidate=$(pg_candidate)
     case $candidate in
-        '' | *[!0-9]*) note "Could not tell which version it is; it is checked again once it runs." ;;
-        *)
-            [ "$candidate" -ge 15 ] \
-                || die "this system installs PostgreSQL $candidate, and slonbase needs 15 or newer. Nothing was installed. $PG_ADVICE"
-            note "PostgreSQL $candidate."
-            ;;
+        *[!0-9]*) candidate= ;;
     esac
+    [ -z "$candidate" ] || note "PostgreSQL $candidate."
+    PGDG_HAS_IT=no
+    [ "${candidate:-0}" = 18 ] || ! pgdg_available || PGDG_HAS_IT=yes
+    if [ -z "$PG_VERSION" ] && [ "$PGDG_HAS_IT" = yes ] && can_ask; then
+        if [ -z "$candidate" ] || [ "$candidate" -ge 15 ]; then
+            choose "Which PostgreSQL should be installed?" "This system's${candidate:+ (PostgreSQL $candidate)}" \
+                "PostgreSQL 18, from postgresql.org (adds its package repository)"
+            [ "$CHOICE" = 1 ] || PG_VERSION=18
+        else
+            choose "This system's PostgreSQL is $candidate, and slonbase needs 15 or newer." \
+                "PostgreSQL 18, from postgresql.org (adds its package repository)" "Stop here"
+            [ "$CHOICE" = 1 ] || { say "Nothing was installed." && exit 0; }
+            PG_VERSION=18
+        fi
+    fi
+    if [ -z "$PG_VERSION" ] || [ "$PG_VERSION" = "$candidate" ]; then
+        if [ -n "$candidate" ]; then
+            [ "$candidate" -ge 15 ] \
+                || die "this system installs PostgreSQL $candidate, and slonbase needs 15 or newer. Nothing was installed. $PG_ADVICE Or set SLONBASE_PG_VERSION=18."
+            PLANNED="PostgreSQL $candidate, this system's"
+        else
+            note "Could not tell which version it is; it is checked again once it runs."
+            PLANNED="this system's"
+        fi
+    elif [ "$PG_VERSION" = 18 ]; then
+        [ "$PGDG_HAS_IT" = yes ] \
+            || die "postgresql.org has no packages for this system (or could not be reached), so PostgreSQL 18 can't be installed here. Leave SLONBASE_PG_VERSION out. Nothing was installed."
+        PGDG=yes
+        PLANNED="PostgreSQL 18, from postgresql.org"
+    else
+        die "SLONBASE_PG_VERSION can be 18${candidate:+ or $candidate (what this system ships)}, not $PG_VERSION. Nothing was installed."
+    fi
+fi
+
+if [ "$CONFIGURED" = no ] && can_ask; then
+    ask_superuser
+    confirm "$PLANNED"
 fi
 
 # whether this script (or the slonbase package's recommendation) brought the server in: only a
@@ -508,7 +747,10 @@ say "Installing slonbase"
 # with a database of its own given, the package's recommended PostgreSQL server isn't wanted (apt
 # is always told so: PostgreSQL is installed below when it is wanted)
 WEAK_DEPS=
-[ -n "$DATABASE_URL" ] && WEAK_DEPS=--setopt=install_weak_deps=False
+# nor is it when postgresql.org's is about to be installed
+if [ -n "$DATABASE_URL" ] || [ "$PGDG" = yes ]; then
+    WEAK_DEPS=--setopt=install_weak_deps=False
+fi
 if [ -n "${SLONBASE_PACKAGE:-}" ]; then
     case $PM in
         apt) install_packages --no-install-recommends "$SLONBASE_PACKAGE" ;;
@@ -539,6 +781,9 @@ elif [ -n "$DATABASE_URL" ]; then
 else
     if have_server; then
         say "PostgreSQL is already installed"
+    elif [ "$PGDG" = yes ]; then
+        say "Installing PostgreSQL 18"
+        install_pgdg
     else
         say "Installing PostgreSQL"
         if [ "$PM" = apt ]; then
@@ -554,17 +799,30 @@ else
     # data folder yet, and the service won't start without it. A server that was already here is
     # left alone: its data may be elsewhere (PGDATA in a systemd drop-in), and postgresql-setup
     # would refuse that folder
+    # postgresql.org's RPMs keep each major apart, with a service and a setup tool of its own
+    PG_SERVICE=postgresql
+    PG_STATUS=postgresql
+    if [ "$PM" = dnf ] && [ ! -x /usr/bin/postgresql-setup ]; then
+        major=$(server_majors | sort -n | tail -n 1)
+        if [ -n "$major" ] && [ -x "/usr/pgsql-$major/bin/postgresql-$major-setup" ]; then
+            PG_SERVICE=postgresql-$major
+            PG_STATUS=$PG_SERVICE
+            if [ "$HAD_SERVER" = no ] && [ ! -s "/var/lib/pgsql/$major/data/PG_VERSION" ]; then
+                "/usr/pgsql-$major/bin/postgresql-$major-setup" initdb
+            fi
+        fi
+    fi
     if [ "$PM" = dnf ] && [ "$HAD_SERVER" = no ] && [ -x /usr/bin/postgresql-setup ] \
         && [ ! -s /var/lib/pgsql/data/PG_VERSION ]; then
         postgresql-setup --initdb
     fi
 
-    start_service postgresql
+    start_service "$PG_SERVICE"
     # a freshly started server takes a moment to accept connections
     tries=0
     until pg -d postgres -c 'SELECT 1' >/dev/null 2>&1; do
         tries=$((tries + 1))
-        [ "$tries" -lt 30 ] || die "PostgreSQL does not answer. Check: systemctl status postgresql"
+        [ "$tries" -lt 30 ] || die "PostgreSQL does not answer. Check: systemctl status $PG_STATUS"
         sleep 1
     done
 
@@ -666,10 +924,6 @@ fi
 # ------------------------------------------------------------------ first superuser
 EMAIL=${SLONBASE_EMAIL:-}
 [ "$CONFIGURED" = yes ] && EMAIL=
-if [ "$CONFIGURED" = no ] && [ -z "$EMAIL" ] && (: </dev/tty) 2>/dev/null; then
-    printf '\nEmail for the first superuser: ' >/dev/tty
-    read -r EMAIL </dev/tty || EMAIL=
-fi
 
 if [ -n "$EMAIL" ]; then
     say "Creating the first superuser"

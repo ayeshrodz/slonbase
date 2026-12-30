@@ -7,7 +7,9 @@
 #   C. a fresh install sets up PostgreSQL, a role and a database, slonbase and the first
 #      superuser, and the launchd agent answers, without running tools from the caller's PATH;
 #   D. a rerun keeps the configuration and the data;
-#   E. an older version doesn't replace a newer one.
+#   E. an older version doesn't replace a newer one;
+#   F. on a terminal it asks first: saying no installs nothing (run before C), and choosing
+#      PostgreSQL 18 and a password installs those (run last, after removing what C made).
 #
 #   scripts/installer-test/macos.sh
 #
@@ -61,6 +63,23 @@ sudo rm /usr/local/share/doc/slonbase
 [ -z "$(ls -A "$work/elsewhere")" ] || fail "something was written through the link"
 echo "ok: refused"
 
+# on a terminal, answering the questions (the script still arrives through a pipe)
+guided() { # guided <question> <answer>...
+    python3 "$root/scripts/installer-test/answer.py" "$@" -- sh -c "cat '$root/site/install.sh' | sudo sh"
+}
+# (which questions come depends on whether Homebrew already has a PostgreSQL slonbase can use)
+have_formula() { /opt/homebrew/bin/brew list --formula -1 | grep -qE '^postgresql@(1[5-9]|[2-9][0-9])$'; }
+
+step "F1. saying no installs nothing"
+set -- "Choice [1]" ""
+have_formula || set -- "$@" "Choice [1]" ""
+guided "$@" "Superuser email" a@example.com "Password (Enter" "" "Continue? [Y/n]" n \
+    >"$work/no.log" 2>&1 || { cat "$work/no.log"; fail "cancelling failed"; }
+grep -q "Nothing was installed" "$work/no.log" || { cat "$work/no.log"; fail "it didn't say it stopped"; }
+[ ! -e /usr/local/bin/slonbase ] || fail "a binary was installed"
+[ ! -e "$config" ] || fail "a configuration was written"
+echo "ok: nothing installed"
+
 step "C. a fresh install"
 # tools of the same names in a folder of the user's, first in PATH: root must not run them
 mkdir "$work/shadow"
@@ -104,5 +123,30 @@ installer SLONBASE_VERSION=2.8.4 >"$work/d.log" 2>&1 || { cat "$work/d.log"; fai
 grep -q "keeping it" "$work/d.log" || { cat "$work/d.log"; fail "no explanation"; }
 curl -fsS "$health" >/dev/null || fail "slonbase does not answer"
 echo "ok"
+
+step "F2. a guided install with PostgreSQL 18"
+# removes what the steps above made: only ever on a CI runner
+if [ "${CI:-}" = true ]; then
+    launchctl bootout "gui/$(id -u)/slonbase" >/dev/null 2>&1 || true
+    while launchctl print "gui/$(id -u)/slonbase" >/dev/null 2>&1; do sleep 1; done
+    for formula in $(/opt/homebrew/bin/brew list --formula -1 | grep -E '^postgresql@'); do
+        /opt/homebrew/bin/brew services stop "$formula" >/dev/null 2>&1 || true
+        /opt/homebrew/bin/brew uninstall --ignore-dependencies "$formula" >/dev/null
+    done
+    rm -r "${HOME:?}/slonbase"
+    rm "$plist"
+    guided "Choice [1]" "" "Choice [1]" 2 "Superuser email" a@example.com \
+        "Password (Enter" chosen-password-1 "Password again" chosen-password-1 "Continue? [Y/n]" "" \
+        >"$work/guided.log" 2>&1 || { cat "$work/guided.log"; fail "the guided install failed"; }
+    if grep -q chosen-password-1 "$work/guided.log"; then fail "the password was shown"; fi
+    running=$(/opt/homebrew/opt/postgresql@18/bin/psql -h 127.0.0.1 -X -qtA -d postgres -c 'SHOW server_version_num')
+    [ "$((running / 10000))" -eq 18 ] || { cat "$work/guided.log"; fail "PostgreSQL $running, not 18"; }
+    password=chosen-password-1
+    curl -fsS "$health" >/dev/null || fail "slonbase does not answer"
+    sign_in || fail "the chosen password doesn't sign in"
+    echo "ok"
+else
+    echo "skipped: not a CI runner"
+fi
 
 printf '\nAll macOS installer checks passed.\n'

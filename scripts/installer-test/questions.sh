@@ -1,0 +1,154 @@
+#!/bin/sh
+# Runs site/install.sh in a clean container on a terminal, answering its questions:
+#
+#   A. a SLONBASE_PG_VERSION that can't be had installs nothing;
+#   B. saying no to the summary installs nothing;
+#   C. choosing PostgreSQL 18 installs it (from postgresql.org where the system's is another),
+#      a chosen password is asked twice, isn't shown, and signs in. Where postgresql.org has no
+#      packages for the system, 18 isn't offered and SLONBASE_PG_VERSION=18 installs nothing;
+#   D. a rerun on the finished install asks nothing.
+#
+#   scripts/installer-test/questions.sh <image> <package>
+#
+# Needs Docker, and the network for postgresql.org.
+set -eu
+
+image=${1:?usage: questions.sh <image> <package>}
+package=${2:?package}
+root=$(cd "$(dirname "$0")/../.." && pwd)
+
+docker run --rm -i -v "$root:/src:ro" -v "$(cd "$(dirname "$package")" && pwd):/pkg:ro" \
+    -e PKG="/pkg/$(basename "$package")" "$image" sh -eu <<'INNER'
+step() { printf '\n######## %s\n' "$*"; }
+fail() { printf '\nFAIL: %s\n' "$*" >&2; exit 1; }
+answer() { python3 /src/scripts/installer-test/answer.py "$@"; }
+
+if [ -d /etc/dpkg/dpkg.cfg.d ]; then
+    sed -i '/usr\/share\/doc/d' /etc/dpkg/dpkg.cfg.d/* 2>/dev/null || true
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -q >/dev/null && apt-get install -y -q curl ca-certificates python3 >/dev/null
+    system=$(LC_ALL=C apt-cache policy postgresql | sed -n 's/^ *Candidate: *//p')
+    system=${system#*:}
+    system=${system%%[!0-9]*}
+    installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'ok installed'; }
+    server_package=postgresql
+else
+    sed -i '/^tsflags=nodocs/d' /etc/dnf/dnf.conf
+    # (Rocky's curl-minimal conflicts with curl)
+    command -v curl >/dev/null 2>&1 || dnf install -y -q curl >/dev/null
+    dnf install -y -q util-linux python3 >/dev/null
+    system=$(dnf -q repoquery --latest-limit=1 --queryformat '%{version}\n' postgresql-server | head -n 1)
+    system=${system%%.*}
+    # RHEL 8 and 9 default to an older one, and the installer switches to their 16 module stream
+    [ "$system" -ge 15 ] || system=16
+    installed() { rpm -q "$1" >/dev/null 2>&1; }
+    server_package=postgresql-server
+    # there is no systemd here: these do what it would (as in run.sh)
+    cat >/usr/local/bin/service <<'SERVICE'
+#!/bin/sh
+[ "$2" = start ] || exit 0
+mkdir -p /run/postgresql && chown postgres:postgres /run/postgresql
+case $1 in
+    postgresql) bin=/usr/bin data=/var/lib/pgsql/data ;;
+    postgresql-*) bin=/usr/pgsql-${1#postgresql-}/bin data=/var/lib/pgsql/${1#postgresql-}/data ;;
+    *) exit 0 ;;
+esac
+su postgres -s /bin/sh -c "$bin/pg_ctl -D $data -l /tmp/pg.log -w start" >/dev/null
+SERVICE
+    cat >/usr/local/bin/systemctl <<'SYSTEMCTL'
+#!/bin/sh
+case "$*" in
+    *"-p Environment postgresql-18.service") echo "Environment=PGDATA=/var/lib/pgsql/18/data" ;;
+    *"-p Environment postgresql.service") echo "Environment=PGDATA=/var/lib/pgsql/data" ;;
+    *"-p EnvironmentFiles "*) echo "EnvironmentFiles=" ;;
+    *"-p NeedDaemonReload "*) echo "NeedDaemonReload=no" ;;
+    "show -p Environment postgresql-18") echo "Environment=PGDATA=/var/lib/pgsql/18/data" ;;
+esac
+SYSTEMCTL
+    chmod 755 /usr/local/bin/service /usr/local/bin/systemctl
+fi
+
+run="env SLONBASE_PACKAGE=$PKG sh /src/site/install.sh"
+
+nothing_installed() {
+    if installed slonbase || installed "$server_package" || installed postgresql-18 || installed postgresql18-server; then
+        fail "something was installed"
+    fi
+    [ ! -e /etc/slonbase/config.toml ] || fail "a configuration was written"
+}
+
+step "A. a version that can't be had"
+if SLONBASE_PG_VERSION=12 SLONBASE_EMAIL=a@example.com $run >/tmp/a.log 2>&1; then
+    cat /tmp/a.log; fail "the installer accepted PostgreSQL 12"
+fi
+grep -q 'SLONBASE_PG_VERSION' /tmp/a.log || { cat /tmp/a.log; fail "no explanation"; }
+nothing_installed
+echo "ok: refused, nothing installed"
+
+# postgresql.org drops a Fedora release some time after Fedora does
+wanted=18
+if [ "$system" -ne 18 ] && [ -f /etc/fedora-release ] \
+    && ! curl -fsSIL "https://download.postgresql.org/pub/repos/yum/reporpms/F-$(. /etc/os-release && echo "$VERSION_ID")-$(uname -m)/pgdg-fedora-repo-latest.noarch.rpm" >/dev/null 2>&1; then
+    wanted=$system
+    step "A2. no PostgreSQL 18 for this system: asking for it installs nothing"
+    if SLONBASE_PG_VERSION=18 SLONBASE_EMAIL=a@example.com $run >/tmp/a2.log 2>&1; then
+        cat /tmp/a2.log; fail "the installer went on"
+    fi
+    grep -q 'postgresql.org has no' /tmp/a2.log || { cat /tmp/a2.log; fail "no explanation"; }
+    nothing_installed
+    echo "ok: refused, nothing installed"
+fi
+
+# what is asked about the version depends on the system's own
+if [ "$system" -lt 15 ]; then
+    version_question="Choice [1]"
+    version_answer=1
+elif [ "$system" -eq 18 ] || [ "$wanted" != 18 ]; then
+    version_question=
+else
+    version_question="Choice [1]"
+    version_answer=2
+fi
+
+step "B. no to the summary"
+set -- "Choice [1]" ""
+[ -z "$version_question" ] || set -- "$@" "$version_question" "$version_answer"
+answer "$@" "Superuser email" owner@example.com "Password (Enter" "" "Continue? [Y/n]" n \
+    -- $run >/tmp/b.log 2>&1 || { cat /tmp/b.log; fail "cancelling failed"; }
+grep -q 'Nothing was installed' /tmp/b.log || { cat /tmp/b.log; fail "it didn't say it stopped"; }
+nothing_installed
+echo "ok: nothing installed"
+
+step "C. PostgreSQL $wanted and a chosen password"
+set -- "Choice [1]" ""
+[ -z "$version_question" ] || set -- "$@" "$version_question" "$version_answer"
+answer "$@" \
+    "Superuser email" not-an-email "Superuser email" owner@example.com \
+    "Password (Enter" short "Password (Enter" chosen-password-1 "Password again" different-password-1 \
+    "Password (Enter" chosen-password-1 "Password again" chosen-password-1 \
+    "Continue? [Y/n]" "" \
+    -- $run >/tmp/c.log 2>&1 || { cat /tmp/c.log; cat /tmp/pg.log 2>/dev/null; fail "the install failed"; }
+if grep -q 'chosen-password-1\|different-password-1' /tmp/c.log; then cat /tmp/c.log; fail "a password was shown"; fi
+running=$(su postgres -s /bin/sh -c "psql -X -qtA -d postgres -c 'SHOW server_version_num'")
+[ "$((running / 10000))" -eq "$wanted" ] || { cat /tmp/c.log; fail "PostgreSQL $running, not $wanted"; }
+su slonbase -s /bin/sh -c 'slonbase serve --config /etc/slonbase/config.toml >/tmp/serve.log 2>&1 &'
+i=0
+until curl -fsS http://127.0.0.1:8090/api/health >/dev/null 2>&1; do
+    i=$((i + 1)); [ "$i" -lt 60 ] || { cat /tmp/serve.log; fail "slonbase didn't answer"; }
+    sleep 1
+done
+curl -fsS -X POST http://127.0.0.1:8090/api/collections/_superusers/auth-with-password \
+    -H 'content-type: application/json' \
+    -d '{"identity":"owner@example.com","password":"chosen-password-1"}' | grep -q '"token"' \
+    || fail "the chosen password doesn't sign in"
+pkill -f 'slonbase serve' || true
+echo "ok: PostgreSQL $wanted, and the chosen password signs in"
+
+step "D. a rerun asks nothing"
+answer -- $run >/tmp/d.log 2>&1 || { cat /tmp/d.log; fail "the rerun failed"; }
+grep -q 'already set up' /tmp/d.log || { cat /tmp/d.log; fail "it didn't see the install"; }
+if grep -q 'Choice \[1\]\|Continue?' /tmp/d.log; then cat /tmp/d.log; fail "it asked again"; fi
+echo "ok"
+
+printf '\nall installer questions passed on %s\n' "$(. /etc/os-release && echo "$PRETTY_NAME")"
+INNER

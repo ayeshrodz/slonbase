@@ -37,7 +37,7 @@ curl -fsSL https://slonbase.com/install.sh | sudo sh
 ```
 
 (Prefer to read it first? `curl -fsSLO https://slonbase.com/install.sh`, look at it, then
-`sudo sh install.sh`. It is about 300 lines of shell.)
+`sudo sh install.sh`. It is one shell script.)
 
 If it stops partway (a network failure, a typo in the email), run it again. The role it created
 and its generated password are kept in `/var/lib/slonbase-install/install.env` (readable by root only)
@@ -57,7 +57,7 @@ sudo -u postgres psql -c 'ALTER SYSTEM SET credcheck.encrypted_password_allowed 
 
 or make the role and database yourself, and give their URL in `SLONBASE_DATABASE_URL`.
 
-It asks for the email of the first superuser, then:
+After [its questions](#what-it-asks), on Linux it:
 
 1. adds the signed apt or dnf repository and installs the `slonbase` package, so that
    `apt upgrade` and `dnf upgrade` keep it current (first, so that a failed download changes
@@ -85,17 +85,32 @@ ssh -L 8090:127.0.0.1:8090 you@your-server
 To serve it on a domain with HTTPS, put a reverse proxy in front: see
 [deployment](deployment.md#reverse-proxy).
 
-Settings, as environment variables before `sudo` (use `sudo env NAME=value sh`):
+### What it asks
+
+On a new install, run from a terminal, the script asks before it installs anything. Enter takes the
+recommended answer, on Linux and macOS alike:
+
+1. **The database:** PostgreSQL on this machine, or the URL of a database you already have.
+2. **The PostgreSQL version,** when none is installed: the system's (your distribution's, or 16
+   with Homebrew), or 18. Where the distribution ships another version, choosing 18 adds
+   [postgresql.org's package repository](https://www.postgresql.org/download/linux/).
+3. **The first superuser:** an email, and a password of at least 10 characters or a generated one.
+4. **A summary.** Answer `n` and nothing is installed.
+
+Settings, as environment variables before `sudo` (use `sudo env NAME=value sh`). A setting you
+give is not asked for:
 
 | Variable | |
 |---|---|
-| `SLONBASE_EMAIL`, `SLONBASE_PASSWORD` | the first superuser, so no question is asked (the password is generated if left out) |
+| `SLONBASE_YES=1` | ask nothing and take the defaults, for scripts that run with a terminal |
+| `SLONBASE_EMAIL`, `SLONBASE_PASSWORD` | the first superuser (the password is generated if left out) |
+| `SLONBASE_PG_VERSION` | the PostgreSQL to install when there is none: `18`, or the system's own version |
 | `SLONBASE_DATABASE_URL` | use this PostgreSQL database and install none here, e.g. a managed one: `postgres://user:pass@db.example.com:5432/app?sslmode=require` |
 | `SLONBASE_DB_USER`, `SLONBASE_DB_NAME` | the names of the role and database it creates (both `slonbase`) |
 | `SLONBASE_BASE_URL`, `SLONBASE_PACKAGE` | another repository, or a local `.deb` or `.rpm` file |
 
-Without a terminal and without `SLONBASE_EMAIL` (a provisioning script, say) it installs
-everything but the superuser, and prints the one-time link of the setup wizard instead. Running
+Without a terminal (a provisioning script, say) it asks nothing. Without `SLONBASE_EMAIL` it then
+installs everything but the superuser, and prints the one-time link of the setup wizard instead. Running
 it again on a machine that is already set up only installs the newest package.
 
 ## Step by step on Linux
@@ -329,7 +344,7 @@ runs as a user of its own:
 
 It downloads the newest release that has a macOS archive, checks it against `SHA256SUMS`, and:
 
-- installs PostgreSQL 16 with Homebrew, unless a `postgresql@15` or newer is already installed,
+- installs PostgreSQL 16 (or 18, if you choose it) with Homebrew, unless a `postgresql@15` or newer is already installed,
   and starts it (a server already on port 5432 is used when it is Homebrew's, else the script
   stops and asks for `SLONBASE_DATABASE_URL`);
 - creates a role and a database for slonbase;
