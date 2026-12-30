@@ -84,10 +84,10 @@ nothing_installed() {
 }
 
 step "A. a version that can't be had"
-if SLONBASE_PG_VERSION=12 SLONBASE_EMAIL=a@example.com sh -c "$piped" >/tmp/a.log 2>&1; then
-    cat /tmp/a.log; fail "the installer accepted PostgreSQL 12"
+if SLONBASE_PG_VERSION=14 SLONBASE_EMAIL=a@example.com sh -c "$piped" >/tmp/a.log 2>&1; then
+    cat /tmp/a.log; fail "the installer accepted PostgreSQL 14"
 fi
-grep -q 'SLONBASE_PG_VERSION' /tmp/a.log || { cat /tmp/a.log; fail "no explanation"; }
+grep -q 'SLONBASE_PG_VERSION.*15 or newer' /tmp/a.log || { cat /tmp/a.log; fail "no explanation"; }
 nothing_installed
 echo "ok: refused, nothing installed"
 

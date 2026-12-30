@@ -60,6 +60,8 @@ PG_VERSION=${SLONBASE_PG_VERSION:-}
 case $PG_VERSION in
     *[!0-9]*) die "SLONBASE_PG_VERSION is a major version, such as 18, not \"$PG_VERSION\"." ;;
 esac
+[ "${PG_VERSION:-15}" -ge 15 ] \
+    || die "SLONBASE_PG_VERSION=$PG_VERSION, but slonbase needs PostgreSQL 15 or newer."
 
 # ------------------------------------------------------------------ questions
 # Asked on the terminal (the script itself arrives on standard input). An answer is kept in the
