@@ -116,6 +116,9 @@ ask_superuser() {
         while :; do
             ask "Superuser email (Enter to create it later, in the browser): " \
                 || die "no answer. Nothing was installed."
+            # setup drops the spaces around an email, so they don't count here either
+            ANSWER=${ANSWER#"${ANSWER%%[![:space:]]*}"}
+            ANSWER=${ANSWER%"${ANSWER##*[![:space:]]}"}
             case $ANSWER in
                 '') return ;;
                 *[[:space:]]* | *@*@*) ;;

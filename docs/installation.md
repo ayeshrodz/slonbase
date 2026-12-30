@@ -64,8 +64,8 @@ After [its questions](#what-it-asks), on Linux it:
    nothing in PostgreSQL);
 2. installs PostgreSQL from your distribution, if the machine has none. Before it installs
    anything it looks up which version the distribution would give you. If that is older than 15
-   (Ubuntu 22.04's is 14: see [PostgreSQL](#1-postgresql)) it offers 18 from postgresql.org, and
-   without a terminal it stops, unless `SLONBASE_PG_VERSION=18` is set. On RHEL 8 and 9 it enables the
+   (Ubuntu 22.04's is 14: see [PostgreSQL](#1-postgresql)) it offers 18 from postgresql.org, where
+   that has packages for the system, and without a terminal it stops, unless `SLONBASE_PG_VERSION=18` is set. On RHEL 8 and 9 it enables the
    `postgresql:16` module first. It checks the running server again afterwards;
 3. creates a PostgreSQL role `slonbase` and an empty database `slonbase` owned by it, with a
    generated password (it never changes an existing role's password or touches an existing
@@ -134,9 +134,10 @@ sudo apt install postgresql
 Check the version it would install first: `apt-cache policy postgresql` (Debian 12 and Ubuntu
 24.04 give 15 and 16). **Ubuntu 22.04 gives 14, which slonbase refuses.** There, add PostgreSQL's
 own repository from [postgresql.org](https://www.postgresql.org/download/linux/ubuntu/) and
-install `postgresql-17` (or another 15 or newer) from it, or use a database elsewhere. The
-one-command installer doesn't add other repositories: on such a system it stops before
-installing anything.
+install `postgresql-17` (or another 15 or newer) from it, or use a database elsewhere. On such a
+system the [one-command installer](#what-it-asks) offers PostgreSQL 18 from the same repository,
+or installs it when `SLONBASE_PG_VERSION=18` is set; otherwise it stops before installing
+anything.
 
 **Fedora, RHEL, Rocky, Alma:**
 

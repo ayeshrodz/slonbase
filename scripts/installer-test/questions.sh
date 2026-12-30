@@ -119,9 +119,11 @@ fi
 step "B. no to the summary"
 set -- "Choice [1]" ""
 [ -z "$version_question" ] || set -- "$@" "$version_question" "$version_answer"
-answer "$@" "Superuser email" admin@localhost "Password (Enter" "" "Continue? [Y/n]" n \
+answer "$@" "Superuser email" "  admin@localhost  " "Password (Enter" "" "Continue? [Y/n]" n \
     -- sh -c "$piped" >/tmp/b.log 2>&1 || { cat /tmp/b.log; fail "cancelling failed"; }
 grep -q 'Nothing was installed' /tmp/b.log || { cat /tmp/b.log; fail "it didn't say it stopped"; }
+# as setup does, the spaces around an email don't count
+grep -q 'Superuser:   admin@localhost' /tmp/b.log || { cat /tmp/b.log; fail "the email wasn't taken"; }
 nothing_installed
 echo "ok: nothing installed"
 
