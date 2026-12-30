@@ -1,5 +1,8 @@
 # Running slonbase in production
 
+Production servers run Linux: the packages, the binaries or the Docker image. The macOS and
+Windows builds are for development.
+
 - [Reverse proxy](#reverse-proxy)
 - [systemd](#systemd)
 - [Docker](#docker)

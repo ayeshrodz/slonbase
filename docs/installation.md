@@ -18,7 +18,7 @@ for [macOS](#macos) (Apple silicon) and [Windows](#windows) (x64): a `.tar.gz` a
 signed, that you check against the release's checksums. Other platforms can
 [build from source](#from-source).
 
-- [Quick install on Linux](#quick-install-on-linux): one command, on Debian, Ubuntu, Fedora, RHEL
+- [Quick install](#quick-install-on-linux-and-macos): one command, on Linux and macOS
 - [Step by step on Linux](#step-by-step-on-linux): the same, by hand
 - [Docker Compose](#docker-compose) and [Docker](#docker)
 - [Hosting platforms](platforms.md): Render, Railway, Fly.io, Coolify, Dokploy
@@ -27,9 +27,10 @@ signed, that you check against the release's checksums. Other platforms can
 - [Check that it works](#check-that-it-works) and [troubleshooting](#troubleshooting)
 - [Upgrading](#upgrading) and [uninstalling](#uninstalling)
 
-## Quick install on Linux
+## Quick install on Linux and macOS
 
-On a fresh Debian, Ubuntu, Fedora, RHEL, Rocky or Alma server (amd64 or arm64, with systemd):
+On a fresh Debian, Ubuntu, Fedora, RHEL, Rocky or Alma server (amd64 or arm64, with systemd), or
+on a Mac with Apple silicon and [Homebrew](https://brew.sh/) (see [macOS](#macos) for what differs):
 
 ```sh
 curl -fsSL https://slonbase.com/install.sh | sudo sh
@@ -306,10 +307,49 @@ By default it listens on `127.0.0.1:8090` and keeps its config (`slonbase.toml`)
 
 ## macOS
 
-**Experimental.** The archive is built for Apple silicon (M1 and later) and is **not signed or
-notarized** (that needs a paid Apple developer account), so you check it yourself, as below. On an
-Intel Mac, use [Docker](#docker) or [build from source](#from-source). Releases from 2.7.0 carry
-the archive when its build succeeds: check the release's assets before you download.
+**Experimental.** slonbase is built for Apple silicon (M1 and later) and is **not signed or
+notarized** (that needs a paid Apple developer account). On an Intel Mac, use [Docker](#docker) or
+[build from source](#from-source).
+
+With [Homebrew](https://brew.sh/) installed, run this from your own account:
+
+```sh
+curl -fsSL https://slonbase.com/install.sh | sudo sh
+```
+
+This install is meant for development on your own Mac. For a server, use Linux, where slonbase
+runs as a user of its own:
+
+- slonbase runs as **your** account, so its hooks and anyone who takes over the server can reach
+  what you can;
+- Homebrew's PostgreSQL lets every local account connect without a password, so on a shared Mac
+  others can read the database;
+- the download is checked against the release's `SHA256SUMS`, which catches a damaged file but not
+  a release that was tampered with (the Linux packages are signed).
+
+It downloads the newest release that has a macOS archive, checks it against `SHA256SUMS`, and:
+
+- installs PostgreSQL 16 with Homebrew, unless a `postgresql@15` or newer is already installed,
+  and starts it (a server already on port 5432 is used when it is Homebrew's, else the script
+  stops and asks for `SLONBASE_DATABASE_URL`);
+- creates a role and a database for slonbase;
+- puts `slonbase` in `/usr/local/bin`, and keeps the configuration (`slonbase.toml`) and the data
+  in `~/slonbase`;
+- creates the first superuser, and starts slonbase with a launchd agent, which starts it when you
+  log in and restarts it if it stops.
+
+Run the same command to upgrade; back up first ([Upgrading](#upgrading)). It doesn't replace a
+newer version with an older one, or an agent that starts another copy of slonbase. An agent it
+finds is kept, with any environment variables you added to it.
+
+To remove it: `launchctl bootout gui/$(id -u)/slonbase`, then delete
+`~/Library/LaunchAgents/slonbase.plist` and `/usr/local/bin/slonbase`. `~/slonbase` holds your
+files and backups; the database stays in PostgreSQL ([Uninstalling](#uninstalling)).
+
+### Installing by hand on macOS
+
+Releases from 2.7.0 carry the archive when its build succeeds: check the release's assets before
+you download.
 
 You need a PostgreSQL 15 or newer first. With [Homebrew](https://brew.sh/):
 
@@ -381,7 +421,7 @@ seconds later.
 
 ## Windows
 
-**Experimental.** The archive is built for x64 Windows (10, 11 and Server 2019 or newer; Windows
+**Experimental, for development.** Run production servers on Linux. The archive is built for x64 Windows (10, 11 and Server 2019 or newer; Windows
 on Arm runs it through its emulation) and is **not signed**, so Windows may ask before it runs it,
 and you check the download yourself, as below. Releases from 2.7.0 carry the archive when
 its build succeeds: check the release's assets before you download.

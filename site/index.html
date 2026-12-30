@@ -708,7 +708,7 @@ footer { margin-top: 0; padding: 56px 0 40px; border-top: 1px solid var(--line);
         <code id="quick"><span class="p" aria-hidden="true">$ </span><span class="sr">curl -fsSL https://slonbase.com/install.sh | sudo sh</span><span id="typed" aria-hidden="true" data-text="curl -fsSL https://slonbase.com/install.sh | sudo sh">curl -fsSL https://slonbase.com/install.sh | sudo sh</span><span class="caret" aria-hidden="true"></span></code>
         <button type="button" data-copy-text="curl -fsSL https://slonbase.com/install.sh | sudo sh" aria-label="Copy the install command">Copy</button>
       </div>
-      <p class="under" style="--n:5">That script is for Linux (Debian, Ubuntu, Fedora, RHEL): it installs PostgreSQL if needed and sets everything up. slonbase runs on any system: for Docker, macOS, Windows or a plain binary, see <a href="#install">every way to install it</a>.</p>
+      <p class="under" style="--n:5">That script is for Linux (Debian, Ubuntu, Fedora, RHEL) and, for development, for macOS on Apple silicon with Homebrew: it installs PostgreSQL if needed and sets everything up. slonbase runs on any system: for Docker, Windows or a plain binary, see <a href="#install">every way to install it</a>.</p>
     </div>
 
     <figure class="stage reveal">
@@ -862,7 +862,7 @@ footer { margin-top: 0; padding: 56px 0 40px; border-top: 1px solid var(--line);
       <div class="card half reveal" style="--i:1">
         <span class="tag">Dashboard</span>
         <h3>A Data overview, and Health per instance</h3>
-        <p>Data opens on every collection, grouped, with its records, fields and who may list it. Health lists each instance sharing the database, with its version, memory and whether it receives the others' changes. There are experimental macOS and Windows archives too.</p>
+        <p>Data opens on every collection, grouped, with its records, fields and who may list it. Health lists each instance sharing the database, with its version, memory and whether it receives the others' changes. There are experimental macOS and Windows builds for development too.</p>
       </div>
     </div>
   </div>
@@ -1086,18 +1086,17 @@ sb.<span class="f">collection</span>(<span class="s">"posts"</span>).<span class
         </div>
         <div class="code">
           <div class="tabs"><div role="tablist" aria-label="Installation" class="tl fade-x">
-            <button role="tab" aria-selected="true" aria-controls="in-linux" id="t-linux">Linux</button>
+            <button role="tab" aria-selected="true" aria-controls="in-linux" id="t-linux">Linux / macOS</button>
             <button role="tab" aria-selected="false" aria-controls="in-docker" id="t-docker">Docker</button>
             <button role="tab" aria-selected="false" aria-controls="in-apt" id="t-apt">Debian / Ubuntu</button>
             <button role="tab" aria-selected="false" aria-controls="in-dnf" id="t-dnf">Fedora / RHEL</button>
             <button role="tab" aria-selected="false" aria-controls="in-bin" id="t-bin">Binary</button>
-            <button role="tab" aria-selected="false" aria-controls="in-mac" id="t-mac">macOS</button>
             <button role="tab" aria-selected="false" aria-controls="in-win" id="t-win">Windows</button>
             <button role="tab" aria-selected="false" aria-controls="in-pb" id="t-pb">From PocketBase</button>
             </div>
             <button class="copy" data-copy-active>Copy</button>
           </div>
-<pre role="tabpanel" id="in-linux" aria-labelledby="t-linux"><span data-region="cmd-linux"><!-- @site:cmd-linux --><span class="cm"># Debian, Ubuntu, Fedora, RHEL: installs PostgreSQL if needed, creates its role and database,</span>
+<pre role="tabpanel" id="in-linux" aria-labelledby="t-linux"><span data-region="cmd-linux"><!-- @site:cmd-linux --><span class="cm"># Debian, Ubuntu, Fedora, RHEL (or macOS with Homebrew, for development): sets up PostgreSQL,</span>
 <span class="cm"># installs slonbase and creates your first superuser</span>
 curl -fsSL https://slonbase.com/install.sh | sudo sh<!-- @site:end --></span></pre>
 <pre role="tabpanel" id="in-docker" aria-labelledby="t-docker" hidden><span data-region="cmd-docker"><!-- @site:cmd-docker -->mkdir slonbase &amp;&amp; cd slonbase
@@ -1116,13 +1115,7 @@ sudo journalctl -u slonbase | grep &quot;setup?token&quot;<!-- @site:end --></sp
 curl -fsSLO https://github.com/ayeshrodz/slonbase/releases/download/v2.8.7/SHA256SUMS &amp;&amp; grep linux-amd64.tar.gz SHA256SUMS | sha256sum -c
 tar xzf slonbase-2.8.7-linux-amd64.tar.gz
 ./slonbase serve    <span class="cm"># prints the setup link</span><!-- @site:end --></span></pre>
-<pre role="tabpanel" id="in-mac" aria-labelledby="t-mac" hidden><span data-region="cmd-mac"><!-- @site:cmd-mac --><span class="cm"># macOS on Apple silicon (experimental, not signed): check the download, see the guide</span>
-curl -fsSLO https://github.com/ayeshrodz/slonbase/releases/download/v2.8.7/slonbase-2.8.7-macos-arm64.tar.gz
-curl -fsSLO https://github.com/ayeshrodz/slonbase/releases/download/v2.8.7/SHA256SUMS
-grep macos-arm64.tar.gz SHA256SUMS | shasum -a 256 -c
-tar xzf slonbase-2.8.7-macos-arm64.tar.gz
-./slonbase serve<!-- @site:end --></span></pre>
-<pre role="tabpanel" id="in-win" aria-labelledby="t-win" hidden><span data-region="cmd-win"><!-- @site:cmd-win --><span class="cm"># Windows x64 (experimental, not signed): check the download, see the guide</span>
+<pre role="tabpanel" id="in-win" aria-labelledby="t-win" hidden><span data-region="cmd-win"><!-- @site:cmd-win --><span class="cm"># Windows x64 (for development; experimental, not signed): check the download, see the guide</span>
 $base = &quot;https://github.com/ayeshrodz/slonbase/releases/download/v2.8.7&quot;
 Invoke-WebRequest &quot;$base/slonbase-2.8.7-windows-amd64.zip&quot; -OutFile slonbase.zip
 Invoke-WebRequest &quot;$base/SHA256SUMS&quot; -OutFile SHA256SUMS
@@ -1558,7 +1551,13 @@ slonbase serve</pre>
   document.querySelectorAll("[data-copy-active]").forEach(function (b) {
     b.addEventListener("click", function () {
       var panel = b.closest(".code").querySelector('[role="tabpanel"]:not([hidden])');
-      copy(b, commands(panel));
+      // where a panel has commands for two systems, leave out the other one's while reading it
+      var mine = /mac/.test((navigator.platform || "").toLowerCase()) ? "mac" : "linux";
+      var others = panel.querySelectorAll('[data-os]:not([data-os="' + mine + '"])');
+      others.forEach(function (el) { el.hidden = true; });
+      var text = commands(panel);
+      others.forEach(function (el) { el.hidden = false; });
+      copy(b, text);
     });
   });
 
@@ -1687,7 +1686,8 @@ slonbase serve</pre>
   }).catch(function () {});
   // the install box: the visitor's system first, and Stable or Preview when there is a candidate
   var platform = ((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent || "").toLowerCase();
-  var mine = /mac|iphone|ipad/.test(platform) ? "t-mac" : /win/.test(platform) ? "t-win" : null;
+  // (macOS shares the Linux tab, which is open already)
+  var mine = /win/.test(platform) ? "t-win" : null;
   if (mine && document.getElementById(mine)) document.getElementById(mine).click();
   document.addEventListener("click", function (e) {
     var pick = e.target.closest("[data-channel-pick]");

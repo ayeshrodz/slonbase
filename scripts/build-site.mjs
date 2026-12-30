@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { REPO, pick, regions, softwareFacts, notes, releaseType, version, compare, commands } from "../site/release.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const REGIONS = ["pill", "release", "channel", "cmd-linux", "cmd-bin", "cmd-mac", "cmd-win", "cmd-docker", "cmd-apt", "cmd-dnf"];
+const REGIONS = ["pill", "release", "channel", "cmd-linux", "cmd-bin", "cmd-win", "cmd-docker", "cmd-apt", "cmd-dnf"];
 
 /** The release Cargo.toml names, as the API would describe it, from its CHANGELOG section. */
 export function localRelease() {
@@ -135,9 +135,12 @@ function test() {
   check(!/<script>[^]*?<\/script>/.test(regions(pick([rel("v2.7.1", { body: "**<script>x</script>.** <img onerror=x>" })])).pill), "release text is escaped");
   const cand = commands(rel("v2.8.0-rc.1"), { candidate: true });
   check(cand.linux.includes("SLONBASE_PACKAGE=&quot;$PWD/slonbase_2.8.0-rc.1_amd64.deb&quot;") && cand.linux.includes("releases/download/v2.8.0-rc.1/slonbase_2.8.0-rc.1_amd64.deb"), "a candidate's Linux command installs its own package");
+  check(cand.linux.includes("sudo SLONBASE_VERSION=2.8.0-rc.1 sh"), "a candidate's install box keeps a command for a Mac");
+  const noMac = commands(rel("v2.8.0-rc.1", { assets: [{ name: "SHA256SUMS" }, { name: "slonbase_2.8.0-rc.1_amd64.deb" }] }), { candidate: true });
+  check(noMac.linux.includes('data-os="linux"') && noMac.linux.includes("has no macOS archive") && !noMac.linux.includes("SLONBASE_VERSION"), "a candidate without a macOS archive says so, and its commands stay Linux's");
   const bare = commands(rel("v2.8.0-rc.1", { assets: [{ name: "SHA256SUMS" }] }), { candidate: true });
   check(["linux", "bin", "apt", "dnf"].every((t) => !bare[t].includes("curl -fsSLO")) && bare.bin.includes("has no Linux archive"), "a candidate without Linux files gets no download of them");
-  check(bare.win.includes("git clone --branch v2.8.0-rc.1 --depth 1") && bare.mac.includes("git clone --branch v2.8.0-rc.1"), "the source fallback builds the release's own tag");
+  check(bare.win.includes("git clone --branch v2.8.0-rc.1 --depth 1"), "the source fallback builds the release's own tag");
   const debOnly = commands(rel("v2.8.0-rc.1", { assets: [{ name: "SHA256SUMS" }, { name: "slonbase_2.8.0-rc.1_amd64.deb" }] }), { candidate: true });
   const rpmOnly = commands(rel("v2.8.0-rc.1", { assets: [{ name: "SHA256SUMS" }, { name: "slonbase-2.8.0-rc.1-1.x86_64.rpm" }] }), { candidate: true });
   check(debOnly.linux.includes("SLONBASE_PACKAGE=&quot;$PWD/slonbase_2.8.0-rc.1_amd64.deb") && !debOnly.linux.includes(".rpm") && rpmOnly.linux.includes("SLONBASE_PACKAGE=&quot;$PWD/slonbase-2.8.0-rc.1-1.x86_64.rpm"), "a candidate with one Linux package gets that one");
