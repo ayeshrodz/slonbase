@@ -17,7 +17,8 @@
 # and starts slonbase with a launchd agent of that user. Run it again to upgrade.
 #
 # On a new install with a terminal it asks first, one step at a time, and installs nothing until
-# the summary is confirmed. Without a terminal, or with SLONBASE_YES=1, it takes the defaults.
+# the summary is confirmed. Without a terminal, with SLONBASE_YES=1 or with SLONBASE_EMAIL set, it
+# asks nothing and takes the defaults.
 #
 # Settings (environment variables, all optional; a set one is not asked for):
 #   SLONBASE_YES=1          ask nothing
@@ -78,7 +79,10 @@ check_pg_version() {
 # ------------------------------------------------------------------ questions
 # Asked on the terminal (the script itself arrives on standard input). An answer is kept in the
 # SLONBASE_ variable it stands for, so what follows treats both the same.
-can_ask() { [ "${SLONBASE_YES:-}" != 1 ] && (: </dev/tty) 2>/dev/null; }
+# (a given email asks nothing, as before there were questions: provisioning tools often have a
+# terminal. Read now: the email prompt sets SLONBASE_EMAIL too)
+EMAIL_GIVEN=${SLONBASE_EMAIL:-}
+can_ask() { [ "${SLONBASE_YES:-}" != 1 ] && [ -z "$EMAIL_GIVEN" ] && (: </dev/tty) 2>/dev/null; }
 tty_say() { printf '%s\n' "$*" >/dev/tty; }
 ask() { # ask <prompt>: sets ANSWER, and fails when the input has ended
     printf '%s' "$1" >/dev/tty
@@ -125,31 +129,29 @@ ask_database() {
 }
 
 ask_superuser() {
-    if [ -z "${SLONBASE_EMAIL:-}" ]; then
-        tty_say ""
-        if [ -n "${SLONBASE_DATABASE_URL:-}" ]; then
-            tty_say "Without a superuser now, the browser setup asks for the database URL again."
-        fi
-        while :; do
-            ask "Superuser email (Enter to create it later, in the browser): " \
-                || die "no answer. Nothing was installed."
-            # setup drops the spaces around an email, so they don't count here either
-            ANSWER=${ANSWER#"${ANSWER%%[![:space:]]*}"}
-            ANSWER=${ANSWER%"${ANSWER##*[![:space:]]}"}
-            case $ANSWER in
-                '') return ;;
-                *[[:space:]]* | *@*@*) ;;
-                ?*@?*)
-                    # setup's limit
-                    if [ "$(printf '%s' "$ANSWER" | wc -c)" -le 255 ]; then
-                        SLONBASE_EMAIL=$ANSWER
-                        break
-                    fi
-                    ;;
-            esac
-            tty_say "That is not an email address."
-        done
+    tty_say ""
+    if [ -n "${SLONBASE_DATABASE_URL:-}" ]; then
+        tty_say "Without a superuser now, the browser setup asks for the database URL again."
     fi
+    while :; do
+        ask "Superuser email (Enter to create it later, in the browser): " \
+            || die "no answer. Nothing was installed."
+        # setup drops the spaces around an email, so they don't count here either
+        ANSWER=${ANSWER#"${ANSWER%%[![:space:]]*}"}
+        ANSWER=${ANSWER%"${ANSWER##*[![:space:]]}"}
+        case $ANSWER in
+            '') return ;;
+            *[[:space:]]* | *@*@*) ;;
+            ?*@?*)
+                # setup's limit
+                if [ "$(printf '%s' "$ANSWER" | wc -c)" -le 255 ]; then
+                    SLONBASE_EMAIL=$ANSWER
+                    break
+                fi
+                ;;
+        esac
+        tty_say "That is not an email address."
+    done
     [ -z "${SLONBASE_PASSWORD:-}" ] || return 0
     while :; do
         ask_hidden "Password (Enter to have one generated): " || die "no answer. Nothing was installed."
@@ -836,7 +838,7 @@ if [ "$CONFIGURED" = no ] && [ -z "$DATABASE_URL" ] && ! have_server; then
     cluster=
     [ "$PM" != apt ] || cluster=$(other_cluster)
     if [ -n "$cluster" ] && [ "$PG_VERSION" = 18 ]; then
-        die "PostgreSQL ${cluster% *} still has a cluster configured here, on the port 18 would need. Remove it with: pg_dropcluster $cluster (this deletes its data), or reinstall that version, or set SLONBASE_DATABASE_URL. Nothing was installed."
+        die "PostgreSQL ${cluster% *} still has a cluster configured here, and 18 would not work beside it. Remove it with: pg_dropcluster $cluster (this deletes its data), or reinstall that version, or set SLONBASE_DATABASE_URL. Nothing was installed."
     fi
     if [ -z "$cluster" ] && [ "${candidate:-0}" != 18 ] && { [ "$PG_VERSION" = 18 ] || { [ -z "$PG_VERSION" ] && can_ask; }; }; then
         ! pgdg_available || PGDG_HAS_IT=yes
@@ -956,7 +958,9 @@ else
     if [ "$PM" = dnf ] && [ ! -x /usr/bin/postgresql-setup ]; then
         # the one asked for, else the one checked above, else the newest
         major=${PG_VERSION:-${newest:-}}
-        [ -n "$major" ] || major=$(server_majors | sort -n | tail -n 1)
+        if [ -z "$PG_VERSION" ] && [ ! -x "/usr/pgsql-$major/bin/postgresql-$major-setup" ]; then
+            major=$(server_majors | sort -n | tail -n 1)
+        fi
         if [ -n "$major" ] && [ -x "/usr/pgsql-$major/bin/postgresql-$major-setup" ]; then
             PG_SERVICE=postgresql-$major
             PG_STATUS=$PG_SERVICE

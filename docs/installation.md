@@ -65,7 +65,7 @@ After [its questions](#what-it-asks), on Linux it:
 2. installs PostgreSQL from your distribution, if the machine has none. Before it installs
    anything it looks up which version the distribution would give you. If that is older than 15
    (Ubuntu 22.04's is 14: see [PostgreSQL](#1-postgresql)) it offers 18 from postgresql.org, where
-   that has packages for the system, and without a terminal, or with `SLONBASE_YES=1`, it stops, unless `SLONBASE_PG_VERSION=18` is set. On RHEL 8 and 9 it enables the
+   that has packages for the system, and when it asks nothing it stops, unless `SLONBASE_PG_VERSION=18` is set. On RHEL 8 and 9 it enables the
    `postgresql:16` module first. It checks the running server again afterwards;
 3. creates a PostgreSQL role `slonbase` and an empty database `slonbase` owned by it, with a
    generated password (it never changes an existing role's password or touches an existing
@@ -106,13 +106,14 @@ sudo's log, so prefer typing it when asked:
 | Variable | |
 |---|---|
 | `SLONBASE_YES=1` | ask nothing and take the defaults, for scripts that run with a terminal |
-| `SLONBASE_EMAIL`, `SLONBASE_PASSWORD` | the first superuser (the password is generated if left out) |
+| `SLONBASE_EMAIL`, `SLONBASE_PASSWORD` | the first superuser (the password is generated if left out). With `SLONBASE_EMAIL` set, nothing is asked |
 | `SLONBASE_PG_VERSION` | the PostgreSQL to install when there is none: `18`, or the system's own version |
 | `SLONBASE_DATABASE_URL` | use this PostgreSQL database and install none here, e.g. a managed one: `postgres://user:pass@db.example.com:5432/app?sslmode=require` |
 | `SLONBASE_DB_USER`, `SLONBASE_DB_NAME` | the names of the role and database it creates (both `slonbase`) |
 | `SLONBASE_BASE_URL`, `SLONBASE_PACKAGE` | another repository, or a local `.deb` or `.rpm` file |
 
-Without a terminal (a provisioning script, say) it asks nothing. Without `SLONBASE_EMAIL` it then
+Without a terminal (a provisioning script, say), with `SLONBASE_EMAIL` set or with `SLONBASE_YES=1`, it
+asks nothing and takes the defaults. Without `SLONBASE_EMAIL` it then
 installs everything but the superuser, and prints the one-time link of the setup wizard instead. Running
 it again on a machine that is already set up only installs the newest package.
 

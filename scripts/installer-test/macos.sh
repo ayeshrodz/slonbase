@@ -95,7 +95,8 @@ echo "ok: refused, nothing installed"
 # (needs a Homebrew PostgreSQL to run psql with: only ever installed for this on a CI runner)
 if [ "${CI:-}" = true ]; then
     step "F1c. a server on port 5432 that wants a password: psql never prompts"
-    have_formula || /opt/homebrew/bin/brew install -q postgresql@16 >/dev/null
+    added=
+    have_formula || { /opt/homebrew/bin/brew install -q postgresql@16 >/dev/null && added=1; }
     cat >"$work/wants-password.py" <<'PY'
 import socket, struct
 server = socket.create_server(("127.0.0.1", 5432))
@@ -120,6 +121,8 @@ PY
     if grep -q "Password for user" "$work/password.log"; then cat "$work/password.log"; fail "psql prompted"; fi
     grep -q "does not let" "$work/password.log" || { cat "$work/password.log"; fail "no explanation"; }
     [ ! -e /usr/local/bin/slonbase ] || fail "a binary was installed"
+    # step C installs it itself
+    [ -z "$added" ] || /opt/homebrew/bin/brew uninstall -q postgresql@16
     echo "ok: refused without a prompt"
 fi
 

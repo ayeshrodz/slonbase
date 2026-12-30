@@ -373,8 +373,8 @@ jobs:
           fi
       # the same script on a terminal, answering its questions
       - name: Run the installer's questions
-        # (22.04's C library is older than the one the debug build needs: only the questions that
-        # install nothing run there)
+        # (22.04's C library is older than the one the debug build needs: only the steps that
+        # don't run slonbase are run there)
         env:
           QUESTIONS_ONLY: ${{ matrix.image == 'ubuntu:22.04' && '1' || '' }}
         run: |

@@ -10,7 +10,7 @@
 #
 #   scripts/installer-test/questions.sh <image> <package>
 #
-# With QUESTIONS_ONLY=1 it stops before the steps that install slonbase.
+# With QUESTIONS_ONLY=1 it stops before the steps that run slonbase.
 #
 # Needs Docker, and the network for postgresql.org.
 set -eu
@@ -219,7 +219,15 @@ if grep -q 'Choice \[1\]\|Superuser email\|Continue?' /tmp/b3.log; then cat /tmp
 remove_slonbase
 echo "ok: nothing asked"
 
-# what follows installs slonbase; a build that needs a newer C library than this image has stops here
+step "B3b. a given email asks nothing on a terminal, as before there were questions"
+if answer -- sh -c "export SLONBASE_EMAIL=a@example.com SLONBASE_PACKAGE=/nonexistent; $piped" >/tmp/b3b.log 2>&1; then
+    cat /tmp/b3b.log; fail "it installed a package that isn't there"
+fi
+if grep -q 'Choice \[1\]\|Superuser email\|Continue?\|answer.py:' /tmp/b3b.log; then cat /tmp/b3b.log; fail "it asked"; fi
+nothing_installed
+echo "ok: nothing asked"
+
+# what follows runs slonbase; a build that needs a newer C library than this image has stops here
 if [ "${QUESTIONS_ONLY:-}" = 1 ]; then
     printf '\nthe questions that install nothing passed on %s\n' "$(. /etc/os-release && echo "$PRETTY_NAME")"
     exit 0

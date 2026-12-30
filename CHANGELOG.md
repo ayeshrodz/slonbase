@@ -17,9 +17,8 @@ changes, listed in its **Upgrading** section.
 - **The installer asks step by step.** On a new install with a terminal, `install.sh` asks where
   the database goes, which PostgreSQL to install (the system's, or 18), and for the first
   superuser's email and password, then shows a summary and installs nothing until you confirm.
-  `SLONBASE_YES=1` takes the defaults without asking (add it to a script that runs the installer
-  with a terminal), `SLONBASE_PG_VERSION` chooses the version,
-  and without a terminal it behaves as before.
+  Without a terminal, with `SLONBASE_EMAIL` set (as scripts do) or with `SLONBASE_YES=1`, it asks
+  nothing and takes the defaults. `SLONBASE_PG_VERSION` chooses the version.
 
 ### Fixed
 
