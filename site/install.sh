@@ -60,6 +60,14 @@ PG_VERSION=${SLONBASE_PG_VERSION:-}
 case $PG_VERSION in
     *[!0-9]*) die "SLONBASE_PG_VERSION is a major version, such as 18, not \"$PG_VERSION\"." ;;
 esac
+# A server's answer, only when it is a number: anything else must not reach $(( )), where some
+# shells would run what is in it
+as_number() {
+    case $1 in
+        '' | *[!0-9]*) ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
 # (asked only where the version is used: not on a rerun, nor with a database of one's own)
 check_pg_version() {
     [ "${PG_VERSION:-15}" -ge 15 ] \
@@ -298,7 +306,9 @@ macos_install() {
                     /opt/homebrew/var/postgresql@*) ;;
                     *) die "the server on port 5432 isn't Homebrew's PostgreSQL. Set SLONBASE_DATABASE_URL to a database of yours, or stop that server. Nothing was installed." ;;
                 esac
-                running=$(mac_psql -c 'SHOW server_version_num')
+                running=$(as_number "$(mac_psql -c 'SHOW server_version_num')")
+                [ -n "$running" ] \
+                    || die "the server on port 5432 gave no version number. Nothing was installed."
                 [ "$((running / 10000))" -ge 15 ] \
                     || die "the PostgreSQL on port 5432 is $((running / 10000)), and slonbase needs 15 or newer. Stop it, or set SLONBASE_DATABASE_URL. Nothing was installed."
                 if [ -n "$PG_VERSION" ]; then
@@ -766,7 +776,7 @@ if [ "$CONFIGURED" = no ] && [ -z "$DATABASE_URL" ] && have_server; then
         die "SLONBASE_PG_VERSION=$PG_VERSION, but this machine already has PostgreSQL $(printf '%s' "$majors" | tr '\n' ' '). $PG_HINT, or use SLONBASE_DATABASE_URL."
     fi
     PLANNED="already on this machine"
-    running=$(pg -d postgres -c 'SHOW server_version_num' 2>/dev/null || true)
+    running=$(as_number "$(pg -d postgres -c 'SHOW server_version_num' 2>/dev/null || true)")
     if [ -n "$PG_VERSION" ] && [ -n "$running" ] && [ "$((running / 10000))" -ne "$PG_VERSION" ]; then
         die "the PostgreSQL that runs here is $((running / 10000)), not SLONBASE_PG_VERSION=$PG_VERSION. $PG_HINT, or use SLONBASE_DATABASE_URL. Nothing was installed."
     fi

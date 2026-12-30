@@ -106,6 +106,18 @@ if [ "$system" -lt 15 ]; then
     echo "ok: refused, nothing installed"
 fi
 
+step "A3. a server whose version is not a number: nothing of it is run"
+useradd -r -m postgres
+printf '#!/bin/sh\nexit 0\n' >/usr/bin/postgresql-setup
+printf '#!/bin/sh\necho "IFS[\\$(touch /tmp/ran-by-the-installer)]"\n' >/usr/local/bin/psql
+chmod 755 /usr/bin/postgresql-setup /usr/local/bin/psql
+SLONBASE_EMAIL=a@example.com SLONBASE_PACKAGE=/nonexistent sh -c "$piped" >/tmp/a3.log 2>&1 || true
+rm -f /usr/bin/postgresql-setup /usr/local/bin/psql
+userdel -r postgres >/dev/null 2>&1
+[ ! -e /tmp/ran-by-the-installer ] || { cat /tmp/a3.log; fail "what the server answered was run"; }
+nothing_installed
+echo "ok: nothing run"
+
 # postgresql.org drops a Fedora release some time after Fedora does
 wanted=18
 if [ "$system" -ne 18 ] && [ -f /etc/fedora-release ] \
