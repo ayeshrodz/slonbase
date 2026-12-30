@@ -955,7 +955,9 @@ else
     # postgresql.org's RPMs keep each major apart, with a service and a setup tool of its own
     PG_SERVICE=postgresql
     PG_STATUS=postgresql
-    if [ "$PM" = dnf ] && [ ! -x /usr/bin/postgresql-setup ]; then
+    # (beside the distribution's server, only for a version asked for that it isn't)
+    if [ "$PM" = dnf ] && { [ ! -x /usr/bin/postgresql-setup ] \
+        || { [ -n "$PG_VERSION" ] && ! /usr/bin/postgres --version 2>/dev/null | grep -q " $PG_VERSION\."; }; }; then
         # the one asked for, else the one checked above, else the newest
         major=${PG_VERSION:-${newest:-}}
         [ -n "$major" ] || major=$(server_majors | sort -n | tail -n 1)

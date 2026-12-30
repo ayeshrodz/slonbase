@@ -303,6 +303,25 @@ if [ ! -d /etc/dpkg/dpkg.cfg.d ]; then
     remove_slonbase
     rm -f /etc/slonbase/config.toml
     echo "ok: only the running one's"
+
+    step "B7. the version asked for, beside the distribution's server: its own service is started"
+    printf '#!/bin/sh\nexit 0\n' >/usr/bin/postgresql-setup
+    printf '#!/bin/sh\necho "postgres (PostgreSQL) 16.1"\n' >/usr/bin/postgres
+    mkdir -p /usr/pgsql-18/bin /var/lib/pgsql/18/data && : >/var/lib/pgsql/18/data/PG_VERSION
+    printf '#!/bin/sh\necho "postgres (PostgreSQL) 18.1"\n' >/usr/pgsql-18/bin/postgres
+    printf '#!/bin/sh\nexit 0\n' >/usr/pgsql-18/bin/postgresql-18-setup
+    printf '#!/bin/sh\necho 180000\n' >/usr/local/bin/psql
+    mv /usr/local/bin/service /tmp/service.real
+    printf '#!/bin/sh\necho "$1" >>/tmp/services7\n' >/usr/local/bin/service
+    chmod 755 /usr/bin/postgresql-setup /usr/bin/postgres /usr/pgsql-18/bin/* /usr/local/bin/psql /usr/local/bin/service
+    SLONBASE_PG_VERSION=18 SLONBASE_EMAIL=a@example.com sh -c "$piped" >/tmp/b7.log 2>&1 || true
+    mv /tmp/service.real /usr/local/bin/service
+    rm -rf /usr/bin/postgresql-setup /usr/bin/postgres /usr/local/bin/psql /usr/pgsql-18 /var/lib/pgsql/18
+    grep -qx postgresql-18 /tmp/services7 || { cat /tmp/b7.log; cat /tmp/services7; fail "18 was not started"; }
+    if grep -qx postgresql /tmp/services7; then fail "the distribution's was started"; fi
+    remove_slonbase
+    rm -f /etc/slonbase/config.toml
+    echo "ok: 18, the one asked for"
 fi
 
 step "C. PostgreSQL $wanted and a chosen password"
