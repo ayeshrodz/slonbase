@@ -214,8 +214,8 @@ curl -fsS -X POST http://127.0.0.1:8090/api/collections/_superusers/auth-with-pa
 pkill -f 'slonbase serve' || true
 echo "ok: PostgreSQL $wanted, and the chosen password signs in"
 
-step "D. a rerun asks nothing"
-answer -- sh -c "$piped" >/tmp/d.log 2>&1 || { cat /tmp/d.log; fail "the rerun failed"; }
+step "D. a rerun asks nothing, and ignores the version to install"
+SLONBASE_PG_VERSION=14 answer -- sh -c "$piped" >/tmp/d.log 2>&1 || { cat /tmp/d.log; fail "the rerun failed"; }
 grep -q 'already set up' /tmp/d.log || { cat /tmp/d.log; fail "it didn't see the install"; }
 if grep -q 'Choice \[1\]\|Continue?' /tmp/d.log; then cat /tmp/d.log; fail "it asked again"; fi
 echo "ok"

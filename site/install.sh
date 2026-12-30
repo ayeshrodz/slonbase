@@ -60,8 +60,11 @@ PG_VERSION=${SLONBASE_PG_VERSION:-}
 case $PG_VERSION in
     *[!0-9]*) die "SLONBASE_PG_VERSION is a major version, such as 18, not \"$PG_VERSION\"." ;;
 esac
-[ "${PG_VERSION:-15}" -ge 15 ] \
-    || die "SLONBASE_PG_VERSION=$PG_VERSION, but slonbase needs PostgreSQL 15 or newer."
+# (asked only where the version is used: not on a rerun, nor with a database of one's own)
+check_pg_version() {
+    [ "${PG_VERSION:-15}" -ge 15 ] \
+        || die "SLONBASE_PG_VERSION=$PG_VERSION, but slonbase needs PostgreSQL 15 or newer. Nothing was installed."
+}
 
 # ------------------------------------------------------------------ questions
 # Asked on the terminal (the script itself arrives on standard input). An answer is kept in the
@@ -199,7 +202,7 @@ as_user() { # as_user <command...>
 # over TCP, as slonbase connects: the server that is checked is the one that is used
 # (with a time limit: what holds the port may never answer)
 mac_psql() {
-    as_user "$PG_PREFIX/bin/psql" -h 127.0.0.1 -X -qtA -v ON_ERROR_STOP=1 -d 'dbname=postgres connect_timeout=5' "$@"
+    as_user "$PG_PREFIX/bin/psql" -h 127.0.0.1 -w -X -qtA -v ON_ERROR_STOP=1 -d 'dbname=postgres connect_timeout=5' "$@"
 }
 
 # the newest release that has a macOS archive: a release goes out without one when no Mac was
@@ -277,6 +280,7 @@ macos_install() {
         ! can_ask || ask_database
         planned="your database"
         if [ -z "${SLONBASE_DATABASE_URL:-}" ]; then
+            check_pg_version
             installed=$(as_user "$BREW" list --formula -1 \
                 | grep -E '^postgresql@(1[5-9]|[2-9][0-9])$' | sed 's/^postgresql@//' | sort -n || true)
             if nc -z 127.0.0.1 5432 >/dev/null 2>&1; then
@@ -755,6 +759,7 @@ if [ -n "$DATABASE_URL" ] && [ -n "$PG_VERSION" ]; then
     note "SLONBASE_PG_VERSION is not used with a database of yours."
     PG_VERSION=
 fi
+[ "$CONFIGURED" = yes ] || check_pg_version
 if [ "$CONFIGURED" = no ] && [ -z "$DATABASE_URL" ] && have_server; then
     majors=$(server_majors)
     if [ -n "$PG_VERSION" ] && ! printf '%s\n' "$majors" | grep -qx "$PG_VERSION"; then
