@@ -119,7 +119,7 @@ fi
 step "B. no to the summary"
 set -- "Choice [1]" ""
 [ -z "$version_question" ] || set -- "$@" "$version_question" "$version_answer"
-answer "$@" "Superuser email" owner@example.com "Password (Enter" "" "Continue? [Y/n]" n \
+answer "$@" "Superuser email" admin@localhost "Password (Enter" "" "Continue? [Y/n]" n \
     -- sh -c "$piped" >/tmp/b.log 2>&1 || { cat /tmp/b.log; fail "cancelling failed"; }
 grep -q 'Nothing was installed' /tmp/b.log || { cat /tmp/b.log; fail "it didn't say it stopped"; }
 nothing_installed
@@ -176,7 +176,7 @@ set -- "Choice [1]" ""
 [ -z "$version_question" ] || set -- "$@" "$version_question" "$version_answer"
 answer "$@" \
     "Superuser email" not-an-email "Superuser email" owner@example.com \
-    "Password (Enter" short "Password (Enter" chosen-password-1 "Password again" different-password-1 \
+    "Password (Enter" short "Password (Enter" "$(printf '%073d' 0)" "Password (Enter" chosen-password-1 "Password again" different-password-1 \
     "Password (Enter" chosen-password-1 "Password again" chosen-password-1 \
     "Continue? [Y/n]" "" \
     -- sh -c "$piped" >/tmp/c.log 2>&1 || { cat /tmp/c.log; cat /tmp/pg.log 2>/dev/null; fail "the install failed"; }

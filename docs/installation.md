@@ -63,8 +63,9 @@ After [its questions](#what-it-asks), on Linux it:
    `apt upgrade` and `dnf upgrade` keep it current (first, so that a failed download changes
    nothing in PostgreSQL);
 2. installs PostgreSQL from your distribution, if the machine has none. Before it installs
-   anything it looks up which version the distribution would give you, and stops if that is older
-   than 15 (Ubuntu 22.04's is 14: see [PostgreSQL](#1-postgresql)). On RHEL 8 and 9 it enables the
+   anything it looks up which version the distribution would give you. If that is older than 15
+   (Ubuntu 22.04's is 14: see [PostgreSQL](#1-postgresql)) it offers 18 from postgresql.org, and
+   without a terminal it stops, unless `SLONBASE_PG_VERSION=18` is set. On RHEL 8 and 9 it enables the
    `postgresql:16` module first. It checks the running server again afterwards;
 3. creates a PostgreSQL role `slonbase` and an empty database `slonbase` owned by it, with a
    generated password (it never changes an existing role's password or touches an existing

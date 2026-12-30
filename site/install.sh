@@ -118,7 +118,8 @@ ask_superuser() {
                 || die "no answer. Nothing was installed."
             case $ANSWER in
                 '') return ;;
-                *[!\ ]@?*.?*) SLONBASE_EMAIL=$ANSWER && break ;;
+                *[[:space:]]* | *@*@*) ;;
+                ?*@?*) SLONBASE_EMAIL=$ANSWER && break ;;
             esac
             tty_say "That is not an email address."
         done
@@ -127,8 +128,13 @@ ask_superuser() {
     while :; do
         ask_hidden "Password (Enter to have one generated): " || die "no answer. Nothing was installed."
         [ -n "$ANSWER" ] || return 0
-        if [ "${#ANSWER}" -lt 10 ]; then
+        # setup's limits: 10 characters (of UTF-8, whatever the shell counts) and 72 bytes
+        if [ "$(printf '%s' "$ANSWER" | LC_ALL=C tr -d '\200-\277' | wc -c)" -lt 10 ]; then
             tty_say "Use at least 10 characters."
+            continue
+        fi
+        if [ "$(printf '%s' "$ANSWER" | wc -c)" -gt 72 ]; then
+            tty_say "Use at most 72 bytes."
             continue
         fi
         _first=$ANSWER
@@ -715,9 +721,13 @@ if [ "$CONFIGURED" = no ] && can_ask; then
     ask_database
     DATABASE_URL=${SLONBASE_DATABASE_URL:-}
 fi
-if [ "$CONFIGURED" = no ] && [ -z "$DATABASE_URL" ] && [ -z "$PG_VERSION" ] && [ -f "$PGDG_MARKER" ]; then
+# what to do about a version that can't be had
+PG_HINT="Leave SLONBASE_PG_VERSION out"
+if [ "$CONFIGURED" = no ] && [ -z "$DATABASE_URL" ] && [ -z "$PG_VERSION" ] && [ -f "$PGDG_MARKER" ] \
+    && { ! have_server || server_majors | grep -qx 18; }; then
     note "Continuing an earlier install of PostgreSQL 18."
     PG_VERSION=18
+    PG_HINT="An earlier run chose 18: to choose again, remove $PGDG_MARKER"
 fi
 PGDG=no
 PLANNED="your database"
@@ -728,12 +738,12 @@ fi
 if [ "$CONFIGURED" = no ] && [ -z "$DATABASE_URL" ] && have_server; then
     majors=$(server_majors)
     if [ -n "$PG_VERSION" ] && ! printf '%s\n' "$majors" | grep -qx "$PG_VERSION"; then
-        die "SLONBASE_PG_VERSION=$PG_VERSION, but this machine already has PostgreSQL $(printf '%s' "$majors" | tr '\n' ' '). Leave it out, or use SLONBASE_DATABASE_URL."
+        die "SLONBASE_PG_VERSION=$PG_VERSION, but this machine already has PostgreSQL $(printf '%s' "$majors" | tr '\n' ' '). $PG_HINT, or use SLONBASE_DATABASE_URL."
     fi
     PLANNED="already on this machine"
     running=$(pg -d postgres -c 'SHOW server_version_num' 2>/dev/null || true)
     if [ -n "$PG_VERSION" ] && [ -n "$running" ] && [ "$((running / 10000))" -ne "$PG_VERSION" ]; then
-        die "the PostgreSQL that runs here is $((running / 10000)), not SLONBASE_PG_VERSION=$PG_VERSION. Leave it out, or use SLONBASE_DATABASE_URL. Nothing was installed."
+        die "the PostgreSQL that runs here is $((running / 10000)), not SLONBASE_PG_VERSION=$PG_VERSION. $PG_HINT, or use SLONBASE_DATABASE_URL. Nothing was installed."
     fi
 fi
 
@@ -779,7 +789,7 @@ if [ "$CONFIGURED" = no ] && [ -z "$DATABASE_URL" ] && ! have_server; then
         fi
     elif [ "$PG_VERSION" = 18 ]; then
         [ "$PGDG_HAS_IT" = yes ] \
-            || die "postgresql.org has no packages for this system (or could not be reached), so PostgreSQL 18 can't be installed here. Leave SLONBASE_PG_VERSION out. Nothing was installed."
+            || die "postgresql.org has no packages for this system (or could not be reached), so PostgreSQL 18 can't be installed here. $PG_HINT. Nothing was installed."
         PGDG=yes
         PLANNED="PostgreSQL 18, from postgresql.org"
     else
@@ -860,7 +870,9 @@ else
     PG_SERVICE=postgresql
     PG_STATUS=postgresql
     if [ "$PM" = dnf ] && [ ! -x /usr/bin/postgresql-setup ]; then
-        major=$(server_majors | sort -n | tail -n 1)
+        # the one asked for, else the newest
+        major=$PG_VERSION
+        [ -n "$major" ] || major=$(server_majors | sort -n | tail -n 1)
         if [ -n "$major" ] && [ -x "/usr/pgsql-$major/bin/postgresql-$major-setup" ]; then
             PG_SERVICE=postgresql-$major
             PG_STATUS=$PG_SERVICE
@@ -889,7 +901,7 @@ else
     [ "$version" -ge 150000 ] 2>/dev/null \
         || die "PostgreSQL $shown is older than 15, which slonbase needs. $PG_ADVICE"
     [ -z "$PG_VERSION" ] || [ "$((version / 10000))" -eq "$PG_VERSION" ] \
-        || die "the PostgreSQL that answers is $shown, not SLONBASE_PG_VERSION=$PG_VERSION. Leave it out, or use SLONBASE_DATABASE_URL."
+        || die "the PostgreSQL that answers is $shown, not SLONBASE_PG_VERSION=$PG_VERSION. $PG_HINT, or use SLONBASE_DATABASE_URL."
     note "PostgreSQL $shown is running."
 
     say "Creating the database role and database"

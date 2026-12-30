@@ -373,6 +373,8 @@ jobs:
           fi
       # the same script on a terminal, answering its questions
       - name: Run the installer's questions
+        # (22.04's C library is older than the one the debug build needs, so it can't be set up)
+        if: matrix.image != 'ubuntu:22.04'
         run: |
           if [ "${{ matrix.format }}" = deb ]; then
             scripts/installer-test/questions.sh "${{ matrix.image }}" dist/slonbase_0.0.2_amd64.deb

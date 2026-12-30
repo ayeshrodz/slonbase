@@ -56,7 +56,8 @@ curl -fsSL https://slonbase.com/install.sh | sudo sh
 This installs PostgreSQL if the machine has none, creates the database, installs slonbase from its
 signed package repository and creates your first superuser. It asks a few questions first (Enter
 takes the recommended answer), then prints the dashboard's address and the password. If the machine has no PostgreSQL and its distribution
-offers one older than 15, as Ubuntu 22.04 does, it stops before installing anything.
+offers one older than 15, as Ubuntu 22.04 does, it offers 18 from postgresql.org; without a
+terminal it stops before installing anything.
 
 On a Mac it needs [Homebrew](https://brew.sh/) and is
 [experimental](docs/installation.md#macos), for development: it installs the release's binary, not a
