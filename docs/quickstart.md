@@ -16,8 +16,8 @@ curl -fsSL https://slonbase.com/install.sh | sudo sh
 ```
 
 It installs PostgreSQL if the machine has none, creates a role and a database for slonbase,
-installs slonbase and creates your first superuser, asking for your email and printing a
-generated password. See [installation](installation.md) for every step by hand.
+installs slonbase and creates your first superuser. On a new install it first asks a few
+questions: Enter takes the recommended answer. See [installation](installation.md) for every step by hand.
 
 The server listens on `127.0.0.1:8090`. From your computer, open a tunnel and then
 <http://127.0.0.1:8090/_/>:

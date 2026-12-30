@@ -72,9 +72,10 @@ After [its questions](#what-it-asks), on Linux it:
    database; if the names are taken it stops and tells you how to choose others). On Red Hat's
    family it adds password logins on localhost for that role and database only, ahead of the
    default `ident` lines, and keeps the original file as `pg_hba.conf.slonbase.bak`;
-4. creates the first superuser with a generated password, saves the database connection in
+4. creates the first superuser, with your password or a generated one (without an email, you do
+   that in the browser instead), saves the database connection in
    `/etc/slonbase/config.toml` (readable only by the `slonbase` user) and starts the service;
-5. prints how to reach the dashboard, the email and the generated password (shown once).
+5. prints how to reach the dashboard, the email, and a generated password (shown once).
 
 The service listens on `127.0.0.1:8090`, so from your own computer open a tunnel and then
 <http://127.0.0.1:8090/_/>:
@@ -99,7 +100,8 @@ recommended answer, on Linux and macOS alike:
 4. **A summary.** Answer `n` and nothing is installed.
 
 Settings, as environment variables before `sudo` (use `sudo env NAME=value sh`). A setting you
-give is not asked for:
+give is not asked for. A password or database URL given this way shows in the process list and in
+sudo's log, so prefer typing it when asked:
 
 | Variable | |
 |---|---|

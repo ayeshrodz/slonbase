@@ -373,13 +373,17 @@ jobs:
           fi
       # the same script on a terminal, answering its questions
       - name: Run the installer's questions
-        # (22.04's C library is older than the one the debug build needs, so it can't be set up)
-        if: matrix.image != 'ubuntu:22.04'
+        # (22.04's C library is older than the one the debug build needs: only the questions that
+        # install nothing run there)
+        env:
+          QUESTIONS_ONLY: ${{ matrix.image == 'ubuntu:22.04' && '1' || '' }}
         run: |
           if [ "${{ matrix.format }}" = deb ]; then
             scripts/installer-test/questions.sh "${{ matrix.image }}" dist/slonbase_0.0.2_amd64.deb
           else
             scripts/installer-test/questions.sh "${{ matrix.image }}" dist/slonbase-0.0.2-1.x86_64.rpm
+            # postgresql.org has no packages for Fedora 42 any more: its 18 is covered on 44
+            scripts/installer-test/questions.sh fedora:44 dist/slonbase-0.0.2-1.x86_64.rpm
           fi
 
   # the official PocketBase JavaScript SDK against slonbase, and against PocketBase itself

@@ -10,6 +10,8 @@
 #
 #   scripts/installer-test/questions.sh <image> <package>
 #
+# With QUESTIONS_ONLY=1 it stops before the steps that install slonbase.
+#
 # Needs Docker, and the network for postgresql.org.
 set -eu
 
@@ -18,7 +20,7 @@ package=${2:?package}
 root=$(cd "$(dirname "$0")/../.." && pwd)
 
 docker run --rm -i -v "$root:/src:ro" -v "$(cd "$(dirname "$package")" && pwd):/pkg:ro" \
-    -e PKG="/pkg/$(basename "$package")" "$image" sh -eu <<'INNER'
+    -e PKG="/pkg/$(basename "$package")" -e QUESTIONS_ONLY "$image" sh -eu <<'INNER'
 step() { printf '\n######## %s\n' "$*"; }
 fail() { printf '\nFAIL: %s\n' "$*" >&2; exit 1; }
 answer() { python3 /src/scripts/installer-test/answer.py "$@"; }
@@ -100,6 +102,10 @@ if [ "$system" -lt 15 ]; then
     fi
     grep -q 'needs 15 or newer' /tmp/a1.log || { cat /tmp/a1.log; fail "no explanation"; }
     if installed slonbase; then cat /tmp/a1.log; fail "slonbase was installed first"; fi
+    if SLONBASE_PG_VERSION=18 SLONBASE_EMAIL=a@example.com sh -c "$piped" >/tmp/a1b.log 2>&1; then
+        cat /tmp/a1b.log; fail "the installer accepted it"
+    fi
+    grep -q 'needs 15 or newer' /tmp/a1b.log || { cat /tmp/a1b.log; fail "the advice doesn't say it is too old"; }
     service postgresql stop >/dev/null
     apt-get purge -y -q 'postgresql*' >/dev/null
     rm -rf /var/lib/postgresql /etc/postgresql
@@ -107,16 +113,27 @@ if [ "$system" -lt 15 ]; then
 fi
 
 step "A3. a server whose version is not a number: nothing of it is run"
-useradd -r -m postgres
+added=
+id postgres >/dev/null 2>&1 || { useradd -r -m postgres && added=1; }
 printf '#!/bin/sh\nexit 0\n' >/usr/bin/postgresql-setup
 printf '#!/bin/sh\necho "IFS[\\$(touch /tmp/ran-by-the-installer)]"\n' >/usr/local/bin/psql
 chmod 755 /usr/bin/postgresql-setup /usr/local/bin/psql
-SLONBASE_EMAIL=a@example.com SLONBASE_PACKAGE=/nonexistent sh -c "$piped" >/tmp/a3.log 2>&1 || true
+# (bash runs what is inside arithmetic, dash doesn't)
+SLONBASE_EMAIL=a@example.com SLONBASE_PACKAGE=/nonexistent sh -c "cat /src/site/install.sh | bash --posix" >/tmp/a3.log 2>&1 || true
+# a server that asks for a password: psql must neither prompt nor read the piped script
+cat >/usr/local/bin/psql <<'PSQL'
+#!/bin/sh
+case " $* " in *" -w "*) ;; *) echo "no -w: $*" >>/tmp/psql-misused ;; esac
+cat >>/tmp/psql-misused
+exit 2
+PSQL
+SLONBASE_EMAIL=a@example.com SLONBASE_PACKAGE=/nonexistent sh -c "$piped" >/tmp/a4.log 2>&1 || true
 rm -f /usr/bin/postgresql-setup /usr/local/bin/psql
-userdel -r postgres >/dev/null 2>&1
+[ -z "$added" ] || userdel -r postgres >/dev/null 2>&1
 [ ! -e /tmp/ran-by-the-installer ] || { cat /tmp/a3.log; fail "what the server answered was run"; }
+[ ! -s /tmp/psql-misused ] || { head -c 300 /tmp/psql-misused; fail "psql could prompt, or read the script"; }
 nothing_installed
-echo "ok: nothing run"
+echo "ok: nothing run, nothing read"
 
 # postgresql.org drops a Fedora release some time after Fedora does
 wanted=18
@@ -143,6 +160,30 @@ else
     version_answer=2
 fi
 
+if [ "$system" -lt 15 ]; then
+    step "A5. an old system: stopping there, and no offer of its own version"
+    answer "Choice [1]" "" "Choice [1]" 2 -- sh -c "$piped" >/tmp/a5.log 2>&1 || { cat /tmp/a5.log; fail "stopping failed"; }
+    grep -q 'Nothing was installed' /tmp/a5.log || { cat /tmp/a5.log; fail "it didn't say it stopped"; }
+    nothing_installed
+    if SLONBASE_PG_VERSION=16 SLONBASE_EMAIL=a@example.com sh -c "$piped" >/tmp/a5b.log 2>&1; then
+        cat /tmp/a5b.log; fail "the installer went on"
+    fi
+    if grep -q "or $system" /tmp/a5b.log; then cat /tmp/a5b.log; fail "it offers a version it refuses"; fi
+    echo "ok"
+fi
+
+if [ -d /etc/dpkg/dpkg.cfg.d ] && [ "$wanted" = 18 ] && [ "$system" != 18 ]; then
+    step "A6. an old cluster left configured: 18 is refused before anything is installed"
+    mkdir -p /etc/postgresql/15/main && : >/etc/postgresql/15/main/postgresql.conf
+    if SLONBASE_PG_VERSION=18 SLONBASE_EMAIL=a@example.com sh -c "$piped" >/tmp/a6.log 2>&1; then
+        cat /tmp/a6.log; fail "the installer went on"
+    fi
+    rm -rf /etc/postgresql/15
+    grep -q 'pg_dropcluster 15 main' /tmp/a6.log || { cat /tmp/a6.log; fail "no explanation"; }
+    nothing_installed
+    echo "ok: refused, nothing installed"
+fi
+
 step "B. no to the summary"
 set -- "Choice [1]" ""
 [ -z "$version_question" ] || set -- "$@" "$version_question" "$version_answer"
@@ -152,12 +193,20 @@ grep -q 'Nothing was installed' /tmp/b.log || { cat /tmp/b.log; fail "it didn't 
 # as setup does, the spaces around an email don't count
 grep -q 'Superuser:   admin@localhost' /tmp/b.log || { cat /tmp/b.log; fail "the email wasn't taken"; }
 nothing_installed
+# the input ending at the summary is not a yes, nor a success
+set -- "Choice [1]" ""
+[ -z "$version_question" ] || set -- "$@" "$version_question" "$version_answer"
+if answer "$@" "Superuser email" "" "Continue? [Y/n]" "$(printf '\004')" -- sh -c "$piped" >/tmp/b0.log 2>&1; then
+    cat /tmp/b0.log; fail "the end of the input counted as success"
+fi
+nothing_installed
 echo "ok: nothing installed"
 
 step "B2. a database of one's own: its URL is typed unseen and not printed back"
 answer "Choice [1]" 2 "Connection URL" "postgres://u:typed-secret-1@127.0.0.1:1/x" "Superuser email" "" \
     "Continue? [Y/n]" "" -- sh -c "$piped" >/tmp/b2.log 2>&1 || { cat /tmp/b2.log; fail "the install failed"; }
 if grep -q typed-secret-1 /tmp/b2.log; then cat /tmp/b2.log; fail "the URL was shown"; fi
+grep -q 'asks for the database URL again' /tmp/b2.log || { cat /tmp/b2.log; fail "the URL is dropped without a word"; }
 grep -q 'Enter your connection URL' /tmp/b2.log || { cat /tmp/b2.log; fail "the wizard's question isn't mentioned"; }
 if installed "$server_package"; then fail "a server was installed"; fi
 remove_slonbase
@@ -169,6 +218,12 @@ answer -- sh -c "export SLONBASE_YES=1 SLONBASE_DATABASE_URL=postgres://u:p@127.
 if grep -q 'Choice \[1\]\|Superuser email\|Continue?' /tmp/b3.log; then cat /tmp/b3.log; fail "it asked"; fi
 remove_slonbase
 echo "ok: nothing asked"
+
+# what follows installs slonbase; a build that needs a newer C library than this image has stops here
+if [ "${QUESTIONS_ONLY:-}" = 1 ]; then
+    printf '\nthe questions that install nothing passed on %s\n' "$(. /etc/os-release && echo "$PRETTY_NAME")"
+    exit 0
+fi
 
 # where 18 comes from postgresql.org: a run that fails there is continued with 18, not with the
 # newest PostgreSQL the added repository has
@@ -191,6 +246,7 @@ STUB
         -- sh -c "$piped" >/tmp/b4b.log 2>&1 || { cat /tmp/b4b.log; fail "the rerun failed"; }
     grep -q 'PostgreSQL:  PostgreSQL 18, from postgresql.org' /tmp/b4b.log \
         || { cat /tmp/b4b.log; fail "the rerun doesn't keep to PostgreSQL 18"; }
+    grep -q 'to choose again, remove' /tmp/b4b.log || { cat /tmp/b4b.log; fail "no way back is shown"; }
     remove_slonbase
     # the repository that run added would change what the steps below are offered
     if [ -d /etc/apt/sources.list.d ]; then
@@ -198,6 +254,30 @@ STUB
         apt-get update -q >/dev/null
     fi
     echo "ok: the rerun keeps to 18"
+fi
+
+if [ ! -d /etc/dpkg/dpkg.cfg.d ]; then
+    step "B5. two majors: the service of the running one is started"
+    id postgres >/dev/null 2>&1 || useradd -r -m postgres
+    for major in 16 17; do
+        mkdir -p "/usr/pgsql-$major/bin" "/var/lib/pgsql/$major/data"
+        : >"/var/lib/pgsql/$major/data/PG_VERSION"
+        printf '#!/bin/sh\necho "postgres (PostgreSQL) %s.1"\n' "$major" >"/usr/pgsql-$major/bin/postgres"
+        printf '#!/bin/sh\nexit 0\n' >"/usr/pgsql-$major/bin/postgresql-$major-setup"
+        chmod 755 "/usr/pgsql-$major/bin/"*
+    done
+    printf '#!/bin/sh\necho 160000\n' >/usr/local/bin/psql
+    mv /usr/local/bin/service /tmp/service.real
+    printf '#!/bin/sh\necho "$1" >>/tmp/services\n' >/usr/local/bin/service
+    chmod 755 /usr/local/bin/psql /usr/local/bin/service
+    SLONBASE_EMAIL=a@example.com sh -c "$piped" >/tmp/b5.log 2>&1 || true
+    mv /tmp/service.real /usr/local/bin/service
+    rm -rf /usr/local/bin/psql /usr/pgsql-16 /usr/pgsql-17 /var/lib/pgsql/16 /var/lib/pgsql/17
+    grep -qx postgresql-16 /tmp/services || { cat /tmp/b5.log; cat /tmp/services; fail "16 was not started"; }
+    if grep -qx postgresql-17 /tmp/services; then fail "17 was started too"; fi
+    remove_slonbase
+    rm -f /etc/slonbase/config.toml
+    echo "ok: 16, the one that runs"
 fi
 
 step "C. PostgreSQL $wanted and a chosen password"
@@ -213,7 +293,8 @@ answer "$@" \
 if grep -q 'chosen-password-1\|different-password-1' /tmp/c.log; then cat /tmp/c.log; fail "a password was shown"; fi
 running=$(su postgres -s /bin/sh -c "psql -X -qtA -d postgres -c 'SHOW server_version_num'")
 [ "$((running / 10000))" -eq "$wanted" ] || { cat /tmp/c.log; fail "PostgreSQL $running, not $wanted"; }
-su slonbase -s /bin/sh -c 'slonbase serve --config /etc/slonbase/config.toml >/tmp/serve.log 2>&1 &'
+[ ! -e /var/lib/slonbase-install/postgresql-18 ] || fail "the marker stayed"
+serving=$(su slonbase -s /bin/sh -c 'slonbase serve --config /etc/slonbase/config.toml >/tmp/serve.log 2>&1 & echo $!')
 i=0
 until curl -fsS http://127.0.0.1:8090/api/health >/dev/null 2>&1; do
     i=$((i + 1)); [ "$i" -lt 60 ] || { cat /tmp/serve.log; fail "slonbase didn't answer"; }
@@ -223,7 +304,7 @@ curl -fsS -X POST http://127.0.0.1:8090/api/collections/_superusers/auth-with-pa
     -H 'content-type: application/json' \
     -d '{"identity":"-owner@example.com","password":"chosen-password-1"}' | grep -q '"token"' \
     || fail "the chosen password doesn't sign in"
-pkill -f 'slonbase serve' || true
+kill "$serving"
 echo "ok: PostgreSQL $wanted, and the chosen password signs in"
 
 step "D. a rerun asks nothing, and ignores the version to install"

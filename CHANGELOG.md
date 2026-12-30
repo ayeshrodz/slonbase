@@ -21,6 +21,12 @@ changes, listed in its **Upgrading** section.
   with a terminal), `SLONBASE_PG_VERSION` chooses the version,
   and without a terminal it behaves as before.
 
+### Fixed
+
+- The installer no longer pulls in the distribution's PostgreSQL server on a Red Hat family machine
+  that already has one, and then starts it instead.
+- The installer's `psql` can't prompt for a password, or read it from the piped script.
+
 ## [2.8.7] - 2026-12-29
 
 **Fixes for a `strftime()` regression from 2.8.6, for failing project migrations, and for

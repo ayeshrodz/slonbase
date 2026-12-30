@@ -46,11 +46,13 @@ def main(argv):
     else:
         os.kill(pid, 9)
         print(f"\nanswer.py: no end after {TIMEOUT} s", file=sys.stderr)
-    status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    # (not waitstatus_to_exitcode: EL8's Python is 3.6)
+    waited = os.waitpid(pid, 0)[1]
+    status = os.WEXITSTATUS(waited) if os.WIFEXITED(waited) else 1
     if questions and status == 0:
         print(f"\nanswer.py: never asked: {questions[0][0]!r}", file=sys.stderr)
         return 3
-    return status if status >= 0 else 1
+    return status
 
 
 if __name__ == "__main__":

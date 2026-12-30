@@ -29,7 +29,7 @@ fail() { printf '\nFAIL: %s\n' "$*" >&2; exit 1; }
 # piped, as in the documented command: nothing in the script may read the rest of it as input
 installer() { # installer [VAR=value...]
     # shellcheck disable=SC2002  # a real pipe, not a redirected file
-    cat "$root/site/install.sh" | sudo env "$@" sh
+    cat "$root/site/install.sh" | sudo env SLONBASE_YES=1 "$@" sh
 }
 sign_in() {
     curl -fsS -X POST http://127.0.0.1:8090/api/collections/_superusers/auth-with-password \
@@ -91,6 +91,37 @@ kill "$listener"
 grep -q "Nothing was installed" "$work/port.log" || { cat "$work/port.log"; fail "no explanation"; }
 [ ! -e /usr/local/bin/slonbase ] || fail "a binary was installed"
 echo "ok: refused, nothing installed"
+
+# (needs a Homebrew PostgreSQL to run psql with: only ever installed for this on a CI runner)
+if [ "${CI:-}" = true ]; then
+    step "F1c. a server on port 5432 that wants a password: psql never prompts"
+    have_formula || /opt/homebrew/bin/brew install -q postgresql@16 >/dev/null
+    cat >"$work/wants-password.py" <<'PY'
+import socket, struct
+server = socket.create_server(("127.0.0.1", 5432))
+while True:
+    client, _ = server.accept()
+    message = client.recv(8192)
+    while len(message) == 8:  # a request for TLS or GSS encryption
+        client.sendall(b"N")
+        message = client.recv(8192)
+    client.sendall(b"R" + struct.pack(">II", 8, 3))  # "send a password"
+    client.close()
+PY
+    python3 "$work/wants-password.py" &
+    listener=$!
+    sleep 2
+    status=0
+    python3 "$root/scripts/installer-test/answer.py" -- \
+        sh -c "cat '$root/site/install.sh' | sudo env SLONBASE_YES=1 SLONBASE_EMAIL=a@example.com sh" \
+        >"$work/password.log" 2>&1 || status=$?
+    kill "$listener"
+    [ "$status" -ne 0 ] || { cat "$work/password.log"; fail "the installer went on"; }
+    if grep -q "Password for user" "$work/password.log"; then cat "$work/password.log"; fail "psql prompted"; fi
+    grep -q "does not let" "$work/password.log" || { cat "$work/password.log"; fail "no explanation"; }
+    [ ! -e /usr/local/bin/slonbase ] || fail "a binary was installed"
+    echo "ok: refused without a prompt"
+fi
 
 step "C. a fresh install"
 # tools of the same names in a folder of the user's, first in PATH: root must not run them
