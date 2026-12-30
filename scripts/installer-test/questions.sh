@@ -286,6 +286,23 @@ if [ ! -d /etc/dpkg/dpkg.cfg.d ]; then
     remove_slonbase
     rm -f /etc/slonbase/config.toml
     echo "ok: 16, the one that runs"
+
+    step "B6. a running server with no setup tool: no other one is started in its place"
+    mkdir -p /usr/pgsql-17/bin
+    printf '#!/bin/sh\necho "postgres (PostgreSQL) 17.1"\n' >/usr/pgsql-17/bin/postgres
+    printf '#!/bin/sh\nexit 0\n' >/usr/pgsql-17/bin/postgresql-17-setup
+    printf '#!/bin/sh\necho 160000\n' >/usr/local/bin/psql
+    mv /usr/local/bin/service /tmp/service.real
+    printf '#!/bin/sh\necho "$1" >>/tmp/services6\n' >/usr/local/bin/service
+    chmod 755 /usr/pgsql-17/bin/* /usr/local/bin/psql /usr/local/bin/service
+    SLONBASE_EMAIL=a@example.com sh -c "$piped" >/tmp/b6.log 2>&1 || true
+    mv /tmp/service.real /usr/local/bin/service
+    rm -rf /usr/local/bin/psql /usr/pgsql-17
+    grep -qx postgresql /tmp/services6 || { cat /tmp/b6.log; fail "the running server's service was not started"; }
+    if grep -qx postgresql-17 /tmp/services6; then fail "17 was started too"; fi
+    remove_slonbase
+    rm -f /etc/slonbase/config.toml
+    echo "ok: only the running one's"
 fi
 
 step "C. PostgreSQL $wanted and a chosen password"

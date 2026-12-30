@@ -96,7 +96,10 @@ echo "ok: refused, nothing installed"
 if [ "${CI:-}" = true ]; then
     step "F1c. a server on port 5432 that wants a password: psql never prompts"
     added=
-    have_formula || { /opt/homebrew/bin/brew install -q postgresql@16 >/dev/null && added=1; }
+    if ! have_formula; then
+        /opt/homebrew/bin/brew install -q postgresql@16 >/dev/null
+        added=1
+    fi
     cat >"$work/wants-password.py" <<'PY'
 import socket, struct
 server = socket.create_server(("127.0.0.1", 5432))

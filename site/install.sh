@@ -958,9 +958,7 @@ else
     if [ "$PM" = dnf ] && [ ! -x /usr/bin/postgresql-setup ]; then
         # the one asked for, else the one checked above, else the newest
         major=${PG_VERSION:-${newest:-}}
-        if [ -z "$PG_VERSION" ] && [ ! -x "/usr/pgsql-$major/bin/postgresql-$major-setup" ]; then
-            major=$(server_majors | sort -n | tail -n 1)
-        fi
+        [ -n "$major" ] || major=$(server_majors | sort -n | tail -n 1)
         if [ -n "$major" ] && [ -x "/usr/pgsql-$major/bin/postgresql-$major-setup" ]; then
             PG_SERVICE=postgresql-$major
             PG_STATUS=$PG_SERVICE
