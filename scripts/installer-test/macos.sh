@@ -7,7 +7,9 @@
 #   C. a fresh install sets up PostgreSQL, a role and a database, slonbase and the first
 #      superuser, and the launchd agent answers, without running tools from the caller's PATH;
 #   D. a rerun keeps the configuration and the data;
-#   E. an older version doesn't replace a newer one.
+#   E. an older version doesn't replace a newer one;
+#   F. on a terminal it asks first: saying no installs nothing (run before C), and choosing
+#      PostgreSQL 18 and a password installs those (run last, after removing what C made).
 #
 #   scripts/installer-test/macos.sh
 #
@@ -27,7 +29,7 @@ fail() { printf '\nFAIL: %s\n' "$*" >&2; exit 1; }
 # piped, as in the documented command: nothing in the script may read the rest of it as input
 installer() { # installer [VAR=value...]
     # shellcheck disable=SC2002  # a real pipe, not a redirected file
-    cat "$root/site/install.sh" | sudo env "$@" sh
+    cat "$root/site/install.sh" | sudo env SLONBASE_YES=1 "$@" sh
 }
 sign_in() {
     curl -fsS -X POST http://127.0.0.1:8090/api/collections/_superusers/auth-with-password \
@@ -60,6 +62,72 @@ grep -q "is a symbolic link" "$work/link.log" || { cat "$work/link.log"; fail "n
 sudo rm /usr/local/share/doc/slonbase
 [ -z "$(ls -A "$work/elsewhere")" ] || fail "something was written through the link"
 echo "ok: refused"
+
+# on a terminal, answering the questions (the script still arrives through a pipe)
+guided() { # guided <question> <answer>...
+    python3 "$root/scripts/installer-test/answer.py" "$@" -- sh -c "cat '$root/site/install.sh' | sudo sh"
+}
+# (which questions come depends on whether Homebrew already has a PostgreSQL slonbase can use)
+have_formula() { /opt/homebrew/bin/brew list --formula -1 | grep -qE '^postgresql@(1[5-9]|[2-9][0-9])$'; }
+
+step "F1. saying no installs nothing"
+set -- "Choice [1]" ""
+have_formula || set -- "$@" "Choice [1]" ""
+guided "$@" "Superuser email" a@example.com "Password (Enter" "" "Continue? [Y/n]" n \
+    >"$work/no.log" 2>&1 || { cat "$work/no.log"; fail "cancelling failed"; }
+grep -q "Nothing was installed" "$work/no.log" || { cat "$work/no.log"; fail "it didn't say it stopped"; }
+[ ! -e /usr/local/bin/slonbase ] || fail "a binary was installed"
+[ ! -e "$config" ] || fail "a configuration was written"
+echo "ok: nothing installed"
+
+step "F1b. a server that isn't Homebrew's holds port 5432: nothing is installed"
+python3 -c 'import socket,time; s=socket.create_server(("127.0.0.1",5432)); time.sleep(600)' &
+listener=$!
+sleep 2
+status=0
+installer SLONBASE_EMAIL=a@example.com >"$work/port.log" 2>&1 || status=$?
+kill "$listener"
+[ "$status" -ne 0 ] || { cat "$work/port.log"; fail "the installer went on"; }
+grep -q "Nothing was installed" "$work/port.log" || { cat "$work/port.log"; fail "no explanation"; }
+[ ! -e /usr/local/bin/slonbase ] || fail "a binary was installed"
+echo "ok: refused, nothing installed"
+
+# (needs a Homebrew PostgreSQL to run psql with: only ever installed for this on a CI runner)
+if [ "${CI:-}" = true ]; then
+    step "F1c. a server on port 5432 that wants a password: psql never prompts"
+    added=
+    if ! have_formula; then
+        /opt/homebrew/bin/brew install -q postgresql@16 >/dev/null
+        added=1
+    fi
+    cat >"$work/wants-password.py" <<'PY'
+import socket, struct
+server = socket.create_server(("127.0.0.1", 5432))
+while True:
+    client, _ = server.accept()
+    message = client.recv(8192)
+    while len(message) == 8:  # a request for TLS or GSS encryption
+        client.sendall(b"N")
+        message = client.recv(8192)
+    client.sendall(b"R" + struct.pack(">II", 8, 3))  # "send a password"
+    client.close()
+PY
+    python3 "$work/wants-password.py" &
+    listener=$!
+    sleep 2
+    status=0
+    python3 "$root/scripts/installer-test/answer.py" -- \
+        sh -c "cat '$root/site/install.sh' | sudo env SLONBASE_YES=1 SLONBASE_EMAIL=a@example.com sh" \
+        >"$work/password.log" 2>&1 || status=$?
+    kill "$listener"
+    [ "$status" -ne 0 ] || { cat "$work/password.log"; fail "the installer went on"; }
+    if grep -q "Password for user" "$work/password.log"; then cat "$work/password.log"; fail "psql prompted"; fi
+    grep -q "does not let" "$work/password.log" || { cat "$work/password.log"; fail "no explanation"; }
+    [ ! -e /usr/local/bin/slonbase ] || fail "a binary was installed"
+    # step C installs it itself
+    [ -z "$added" ] || /opt/homebrew/bin/brew uninstall -q postgresql@16
+    echo "ok: refused without a prompt"
+fi
 
 step "C. a fresh install"
 # tools of the same names in a folder of the user's, first in PATH: root must not run them
@@ -104,5 +172,30 @@ installer SLONBASE_VERSION=2.8.4 >"$work/d.log" 2>&1 || { cat "$work/d.log"; fai
 grep -q "keeping it" "$work/d.log" || { cat "$work/d.log"; fail "no explanation"; }
 curl -fsS "$health" >/dev/null || fail "slonbase does not answer"
 echo "ok"
+
+step "F2. a guided install with PostgreSQL 18"
+# removes what the steps above made: only ever on a CI runner
+if [ "${CI:-}" = true ]; then
+    launchctl bootout "gui/$(id -u)/slonbase" >/dev/null 2>&1 || true
+    while launchctl print "gui/$(id -u)/slonbase" >/dev/null 2>&1; do sleep 1; done
+    for formula in $(/opt/homebrew/bin/brew list --formula -1 | grep -E '^postgresql@'); do
+        /opt/homebrew/bin/brew services stop "$formula" >/dev/null 2>&1 || true
+        /opt/homebrew/bin/brew uninstall --ignore-dependencies "$formula" >/dev/null
+    done
+    rm -r "${HOME:?}/slonbase"
+    rm "$plist"
+    guided "Choice [1]" "" "Choice [1]" 2 "Superuser email" a@example.com \
+        "Password (Enter" chosen-password-1 "Password again" chosen-password-1 "Continue? [Y/n]" "" \
+        >"$work/guided.log" 2>&1 || { cat "$work/guided.log"; fail "the guided install failed"; }
+    if grep -q chosen-password-1 "$work/guided.log"; then fail "the password was shown"; fi
+    running=$(/opt/homebrew/opt/postgresql@18/bin/psql -h 127.0.0.1 -X -qtA -d postgres -c 'SHOW server_version_num')
+    [ "$((running / 10000))" -eq 18 ] || { cat "$work/guided.log"; fail "PostgreSQL $running, not 18"; }
+    password=chosen-password-1
+    curl -fsS "$health" >/dev/null || fail "slonbase does not answer"
+    sign_in || fail "the chosen password doesn't sign in"
+    echo "ok"
+else
+    echo "skipped: not a CI runner"
+fi
 
 printf '\nAll macOS installer checks passed.\n'

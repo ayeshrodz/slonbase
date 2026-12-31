@@ -14,6 +14,17 @@ changes, listed in its **Upgrading** section.
   works on a Mac with Apple silicon and Homebrew: it sets up PostgreSQL, installs slonbase and
   starts it with a launchd agent. Run it again to upgrade. It is experimental and for development:
   run production servers on Linux, as the docs now say for macOS and Windows.
+- **The installer asks step by step.** On a new install with a terminal, `install.sh` asks where
+  the database goes, which PostgreSQL to install (the system's, or 18), and for the first
+  superuser's email and password, then shows a summary and installs nothing until you confirm.
+  Without a terminal, with `SLONBASE_EMAIL` set (as scripts do) or with `SLONBASE_YES=1`, it asks
+  nothing and takes the defaults. `SLONBASE_PG_VERSION` chooses the version.
+
+### Fixed
+
+- The installer no longer pulls in the distribution's PostgreSQL server on a Red Hat family machine
+  that already has one, and then starts it instead.
+- The installer's `psql` can't prompt for a password, or read it from the piped script.
 
 ## [2.8.7] - 2026-12-29
 

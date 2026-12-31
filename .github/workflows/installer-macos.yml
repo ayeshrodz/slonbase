@@ -9,6 +9,7 @@ on:
       - .github/workflows/installer-macos.yml
       - site/install.sh
       - scripts/installer-test/macos.sh
+      - scripts/installer-test/answer.py
   workflow_dispatch:
 
 permissions:
