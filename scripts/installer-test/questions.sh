@@ -366,12 +366,17 @@ if [ ! -d /etc/dpkg/dpkg.cfg.d ]; then
     only_started postgresql-17 17
 
     # systemd's answers, for what only it can tell
-    under_systemd() { # under_systemd <unit that is active, or ""> <the distribution's PGDATA>
+    under_systemd() { # under_systemd <unit that is active, or ""> <the distribution's PGDATA> <unit enabled>
+        cp /usr/local/bin/systemctl /tmp/systemctl.real
         mkdir -p /run/systemd/system
-        printf '#!/bin/sh\ncase $1 in\nis-active) [ "$3" = "%s" ] ;;\nis-enabled) false ;;\nshow) echo "Environment=PGDATA=%s" ;;\nstart) case $2 in postgresql*) echo "$2" >>/tmp/started ;; esac ;;\nesac\n' "$1" "$2" >/usr/local/bin/systemctl
+        printf '#!/bin/sh\ncase $1 in\nis-active) [ "$3" = "%s" ] ;;\nis-enabled) [ "$3" = "%s" ] ;;\nshow) echo "Environment=PGDATA=%s" ;;\nstart) case $2 in postgresql*) echo "$2" >>/tmp/started ;; esac ;;\nesac\n' "$1" "${3:-}" "$2" >/usr/local/bin/systemctl
         chmod 755 /usr/local/bin/systemctl
     }
-    without_systemd() { rm -rf /run/systemd/system /usr/local/bin/systemctl /srv/pgdata; }
+    # (back to the stand-in the later steps need for postgresql-setup)
+    without_systemd() {
+        rm -rf /run/systemd/system /srv/pgdata
+        mv /tmp/systemctl.real /usr/local/bin/systemctl
+    }
 
     step "B13. the distribution's data is in a folder of its own: it is not taken as unused"
     both_kinds 16 18 "" 16
@@ -398,6 +403,11 @@ if [ ! -d /etc/dpkg/dpkg.cfg.d ]; then
     step "B17. both stopped, the unused distribution's is the newer: the one with data"
     both_kinds 18 16 "" 16
     only_started postgresql-16 16
+    step "B18. the distribution's is enabled and has no data: it can't start, theirs has data"
+    both_kinds 16 18 "" 18
+    under_systemd "" /var/lib/pgsql/data postgresql
+    only_started postgresql-18 18
+    without_systemd
 fi
 
 step "C. PostgreSQL $wanted and a chosen password"

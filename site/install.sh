@@ -786,10 +786,15 @@ pgdg_serves() { # pgdg_serves <major>
             return 0
         fi
     fi
-    # neither is active: the one enabled, or else the one with data
+    # neither is active: the one with data, as a server without any can't start
+    if pgdg_has_data "$1"; then
+        own_has_data || return 0
+    else
+        ! own_has_data || return 1
+    fi
+    # both or neither: the one that is enabled, else the distribution's
     ! service_enabled postgresql || return 1
-    ! service_enabled "postgresql-$1" || return 0
-    pgdg_has_data "$1" && ! own_has_data
+    service_enabled "postgresql-$1"
 }
 
 # "major name" of a cluster that Debian still has configured, of another major than 18
