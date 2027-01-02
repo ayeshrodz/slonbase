@@ -958,6 +958,83 @@ async fn realtime_events_follow_enrich_hooks() {
     server.stop().await;
 }
 
+/// Events that wait together are prepared at the same time: one that the server fails on
+/// still ends the stream before any later one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_event_follows_one_the_server_failed_on() {
+    let Some(server) = Server::start(WATCHED).await else {
+        return;
+    };
+    server
+        .collection("watched", json!([{ "name": "nick", "type": "text" }]))
+        .await;
+    let mut stream = slonbase::server::router(server.app.clone())
+        .oneshot(Request::get("/api/realtime").body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+        .into_body();
+    let mut buffer = String::new();
+    let (_, connect) = next_event(&mut stream, &mut buffer).await.unwrap();
+    let (status, res) = server
+        .guest(
+            "POST",
+            "/api/realtime",
+            Some(json!({ "clientId": connect["clientId"], "subscriptions": ["watched/*"] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+
+    let held = server.app.core().unwrap().realtime.hold_delivery().await;
+    for nick in ["sent", "down", "after"] {
+        let (status, res) = server
+            .admin("POST", &records("watched"), Some(json!({ "nick": nick })))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    drop(held);
+    // (the stream may end before `sent` too, when `down` fails before `sent` is added)
+    if let Some((_, event)) = next_event(&mut stream, &mut buffer).await {
+        assert_eq!(event["record"]["nick"], "sent", "{event}");
+        let next = next_event(&mut stream, &mut buffer).await;
+        assert!(next.is_none(), "{next:?}");
+    }
+
+    server.stop().await;
+}
+
+/// A message that doesn't fit what waits for a client ends its stream, like an event does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_misses_a_message_is_disconnected() {
+    let Some(server) = Server::start(WATCHED).await else {
+        return;
+    };
+    let mut stream = slonbase::server::router(server.app.clone())
+        .oneshot(Request::get("/api/realtime").body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+        .into_body();
+    let mut buffer = String::new();
+    let (_, connect) = next_event(&mut stream, &mut buffer).await.unwrap();
+    let client = connect["clientId"].as_str().unwrap();
+    let (status, res) = server
+        .guest(
+            "POST",
+            "/api/realtime",
+            Some(json!({ "clientId": client, "subscriptions": ["note"] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+
+    // nothing reads the stream: at some point one more doesn't fit
+    let core = server.app.core().unwrap();
+    let send = || slonbase::realtime::send_to_client(&core, client, "note", "{}".into());
+    assert!((0..100_000).any(|_| !send()));
+    let next = next_event(&mut stream, &mut buffer).await;
+    assert!(next.is_none(), "{next:?}");
+
+    server.stop().await;
+}
+
 const LEFT: &str = r#"
 onRecordCreateRequest((e) => {
   e.record.hide("nick");
