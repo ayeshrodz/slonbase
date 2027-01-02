@@ -5,11 +5,15 @@
 //! file config via [`Overrides`].
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+
+pub mod edit;
+pub mod keys;
+
+pub use edit::save;
 
 pub const DEFAULT_BIND: &str = "127.0.0.1:8090";
 pub const DEFAULT_MAX_CONNECTIONS: usize = 16;
@@ -568,18 +572,77 @@ pub fn load(path: &Path, overrides: Overrides) -> Result<Loaded> {
 /// Reads and checks the configuration, with no effect on the process (see [`load`]).
 pub fn read(path: &Path, overrides: Overrides) -> Result<Loaded> {
     let file = match fs::read_to_string(path) {
-        Ok(raw) => toml::from_str::<Config>(&raw)
-            .with_context(|| format!("invalid config file {}", path.display()))?,
+        Ok(raw) => parse(path, &raw)?,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Config::default(),
         Err(err) => {
             return Err(err).with_context(|| format!("failed to read {}", path.display()));
         }
     };
+    resolve(path, file, overrides)
+}
 
+/// The config a file's text gives. An error names the line, without repeating it: the line
+/// may hold a password.
+fn parse(path: &Path, text: &str) -> Result<Config> {
+    toml::from_str::<Config>(text).map_err(|err| {
+        let before = text.get(..err.span().map_or(0, |s| s.start)).unwrap_or("");
+        let line = before.matches('\n').count() + 1;
+        anyhow::anyhow!(
+            "invalid config file {}, line {line}: {}",
+            path.display(),
+            err.message()
+        )
+    })
+}
+
+/// Applies the flags and environment variables to the file's config, and checks the result.
+fn resolve(path: &Path, file: Config, mut overrides: Overrides) -> Result<Loaded> {
     let mut effective = file.clone();
     let database_url_locked = overrides.database_url.is_some();
     let hook_timeout_overridden = overrides.hooks_timeout.is_some();
     let hook_memory_overridden = overrides.hooks_memory.is_some();
+    apply_security(&mut effective, &mut overrides)?;
+    apply(&mut effective, overrides);
+    check_settings(&effective)?;
+    Ok(Loaded {
+        path: path.to_path_buf(),
+        file,
+        effective,
+        database_url_locked,
+        hook_timeout_overridden,
+        hook_memory_overridden,
+    })
+}
+
+/// The flags and environment variables of `[security]`, whose values are words to be read.
+fn apply_security(effective: &mut Config, overrides: &mut Overrides) -> Result<()> {
+    if let Some(profile) = overrides.security_profile.as_deref() {
+        effective.security.profile = SecurityProfile::parse(profile).with_context(|| {
+            format!("the security profile must be balanced or hardened, not {profile:?}")
+        })?;
+    }
+    if let Some(mode) = overrides.tls_key_exchange.as_deref() {
+        effective.security.tls_key_exchange =
+            Some(crate::tls::KeyExchange::parse(mode).with_context(|| {
+                format!(
+                    "the TLS key exchange must be hybrid, pq_required or classical, not {mode:?}"
+                )
+            })?);
+    }
+    if let Some(required) = overrides.require_backup_encryption {
+        effective.security.require_backup_encryption = Some(required);
+    }
+    if let Some(algorithm) = overrides.password_hash.as_deref() {
+        effective.security.password_hash =
+            Some(PasswordHash::parse(algorithm).with_context(|| {
+                format!("the password hash must be bcrypt or argon2id, not {algorithm:?}")
+            })?);
+    }
+    Ok(())
+}
+
+/// The other flags and environment variables, which are taken as they are.
+fn apply(effective: &mut Config, overrides: Overrides) {
     if let Some(bind) = overrides.bind {
         effective.server.bind = bind;
     }
@@ -610,20 +673,11 @@ pub fn read(path: &Path, overrides: Overrides) -> Result<Loaded> {
     if let Some(key) = overrides.backups_encryption_key {
         effective.backups.encryption_key = Some(key);
     }
-    if let Some(key) = effective.backups.encryption_key.as_deref() {
-        crate::backup_crypt::check_key(key)?;
-    }
     if let Some(recipient) = overrides.backups_recipient {
         effective.backups.recipient = Some(recipient);
     }
-    if let Some(recipient) = effective.backups.recipient.as_deref() {
-        crate::backup_crypt::Recipient::parse(recipient).context("backups.recipient")?;
-    }
     if let Some(key) = overrides.encryption_key {
         effective.server.encryption_key = Some(key);
-    }
-    if let Some(key) = effective.server.encryption_key.as_deref() {
-        crate::secrets::check_key(key)?;
     }
     if let Some(enabled) = overrides.sql_console {
         effective.server.sql_console = enabled;
@@ -636,21 +690,6 @@ pub fn read(path: &Path, overrides: Overrides) -> Result<Loaded> {
     }
     if let Some(url) = overrides.sql_console_url {
         effective.server.sql_console_url = Some(url);
-    }
-    if effective
-        .server
-        .sql_console_url
-        .as_deref()
-        .is_some_and(|url| url.trim().is_empty())
-    {
-        anyhow::bail!("server.sql_console_url must be a PostgreSQL connection URL");
-    }
-    if let Some(role) = effective.server.sql_console_role.as_deref()
-        && (role.is_empty() || role.len() > 63)
-    {
-        anyhow::bail!(
-            "server.sql_console_role must be a PostgreSQL role name (1 to 63 characters)"
-        );
     }
     if let Some(enabled) = overrides.compression {
         effective.server.compression = enabled;
@@ -682,27 +721,33 @@ pub fn read(path: &Path, overrides: Overrides) -> Result<Loaded> {
     if let Some(path) = overrides.projects_path {
         effective.projects.path = path;
     }
-    if let Some(profile) = overrides.security_profile.as_deref() {
-        effective.security.profile = SecurityProfile::parse(profile).with_context(|| {
-            format!("the security profile must be balanced or hardened, not {profile:?}")
-        })?;
+}
+
+/// What the configuration in effect must hold for the server to start.
+fn check_settings(effective: &Config) -> Result<()> {
+    if let Some(key) = effective.backups.encryption_key.as_deref() {
+        crate::backup_crypt::check_key(key)?;
     }
-    if let Some(mode) = overrides.tls_key_exchange.as_deref() {
-        effective.security.tls_key_exchange =
-            Some(crate::tls::KeyExchange::parse(mode).with_context(|| {
-                format!(
-                    "the TLS key exchange must be hybrid, pq_required or classical, not {mode:?}"
-                )
-            })?);
+    if let Some(recipient) = effective.backups.recipient.as_deref() {
+        crate::backup_crypt::Recipient::parse(recipient).context("backups.recipient")?;
     }
-    if let Some(required) = overrides.require_backup_encryption {
-        effective.security.require_backup_encryption = Some(required);
+    if let Some(key) = effective.server.encryption_key.as_deref() {
+        crate::secrets::check_key(key)?;
     }
-    if let Some(algorithm) = overrides.password_hash.as_deref() {
-        effective.security.password_hash =
-            Some(PasswordHash::parse(algorithm).with_context(|| {
-                format!("the password hash must be bcrypt or argon2id, not {algorithm:?}")
-            })?);
+    if effective
+        .server
+        .sql_console_url
+        .as_deref()
+        .is_some_and(|url| url.trim().is_empty())
+    {
+        anyhow::bail!("server.sql_console_url must be a PostgreSQL connection URL");
+    }
+    if let Some(role) = effective.server.sql_console_role.as_deref()
+        && (role.is_empty() || role.len() > 63)
+    {
+        anyhow::bail!(
+            "server.sql_console_role must be a PostgreSQL role name (1 to 63 characters)"
+        );
     }
     let security = &effective.security;
     for (name, value, range) in [
@@ -737,14 +782,7 @@ pub fn read(path: &Path, overrides: Overrides) -> Result<Loaded> {
     if effective.projects.max_connections == 0 {
         anyhow::bail!("projects.max_connections must be greater than 0");
     }
-    Ok(Loaded {
-        path: path.to_path_buf(),
-        file,
-        effective,
-        database_url_locked,
-        hook_timeout_overridden,
-        hook_memory_overridden,
-    })
+    Ok(())
 }
 
 /// Copies the folders a flag or an environment variable gave this run (`effective` differs from
@@ -796,56 +834,37 @@ pub fn keep_paths(file: &mut Config, effective: &Config, path: &Path) {
     );
 }
 
-/// Atomically writes the config file with owner-only permissions (it contains the
-/// database password): write a temp file in the same directory, fsync, then rename.
-pub fn save(path: &Path, config: &Config) -> Result<()> {
-    let dir = match path.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
-    fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
-
-    let mut body = String::from(
-        "# Written by slonbase. You can edit this file; restart slonbase to apply changes.\n\n",
-    );
-    body.push_str(&toml::to_string_pretty(config)?);
-
-    let file_name = path
-        .file_name()
-        .context("config path has no file name")?
-        .to_string_lossy();
-    let tmp_path = dir.join(format!(".{file_name}.tmp-{}", crate::ids::random_id(8)));
-
-    let result = (|| -> Result<()> {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options
-            .open(&tmp_path)
-            .with_context(|| format!("failed to create {}", tmp_path.display()))?;
-        file.write_all(body.as_bytes())?;
-        file.sync_all()?;
-        fs::rename(&tmp_path, path)
-            .with_context(|| format!("failed to write {}", path.display()))?;
-        // persist the rename itself
-        #[cfg(unix)]
-        fs::File::open(&dir)?.sync_all()?;
-        Ok(())
-    })();
-
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp_path);
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `setup` writes an existing file with the writer `config set` uses.
+    #[test]
+    fn saving_over_a_file_changes_only_what_differs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let written = "# kept\n[server]\nbind = \"127.0.0.1:1\" # why\n\n[database]\n\
+                       max_connections = 16\n";
+        fs::write(&path, written).unwrap();
+        let mut config = read(&path, Overrides::default()).unwrap().file;
+        config.database.url = Some("postgres://localhost/app".into());
+        save(&path, &config).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("{written}url = \"postgres://localhost/app\"\n")
+        );
+    }
+
+    /// A parse error names the place, not the line's text, which may hold a password.
+    #[test]
+    fn a_parse_error_does_not_repeat_the_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "[database]\nurl = postgres://u:hunter2@h/db\n").unwrap();
+        let error = format!("{:#}", read(&path, Overrides::default()).unwrap_err());
+        assert!(error.contains("line 2"), "{error}");
+        assert!(!error.contains("hunter2"), "{error}");
+    }
 
     #[test]
     fn kept_paths_are_the_given_ones_as_absolute_and_leave_what_the_file_sets() {

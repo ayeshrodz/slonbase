@@ -82,6 +82,7 @@ http-body = "1.1.0"
 http-body-util = "0.1.5"
 minijinja = { version = "3", default-features = false, features = ["builtins", "fuel", "json", "serde", "std_collections"] }
 x509-cert = { version = "0.3.2", default-features = false }
+toml_edit = "0.25.22"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # the limit on a connection whose client takes nothing (see `cli::limit_unread`)

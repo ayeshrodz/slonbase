@@ -12,6 +12,7 @@ slonbase [OPTIONS] [COMMAND]
 | [`serve`](#serve) | Start the server (the default) |
 | [`setup`](#setup) | Initialise the database and create the first superuser, without the web wizard |
 | [`health`](#health) | Check that a local server is healthy |
+| [`config`](#config) | Read and change the server's configuration |
 | [`superuser`](#superuser) | Create, update, delete or sign in a superuser |
 | [`import-pocketbase`](#import-pocketbase) | Import a PocketBase installation |
 | [`import-records`](#import-records) | Load CSV or NDJSON into a collection |
@@ -146,6 +147,55 @@ slonbase health
 Exits 0 when the server on `server.bind` answers as healthy, and otherwise exits with an error.
 It is meant for container health checks. It fails while the server starts or
 can't reach the database. See [monitoring](deployment.md#monitoring).
+
+## config
+
+```
+slonbase config show
+slonbase config get <key>
+slonbase config set <key> [value]
+slonbase config unset <key>
+slonbase config validate
+```
+
+Reads and changes the [server configuration](configuration.md#server-configuration) without
+editing the file by hand. Application settings (mail, S3, logs and so on) aren't part of it: change
+those in the dashboard. Keys are written as `section.key`, such as `server.bind`.
+
+| Command | What it does |
+|---|---|
+| `show` | Lists every setting, its value, and whether it comes from the file, from a flag or environment variable, or is the default |
+| `get` | Prints one setting |
+| `set` | Changes one setting in the file, and creates the file if there is none |
+| `unset` | Removes a setting from the file, which gives it its default |
+| `validate` | Checks the configuration as a start of the server would, without connecting to anything |
+
+```sh
+slonbase config set server.bind 0.0.0.0:8090
+slonbase config set storage.s3_allow_hosts '["minio.internal"]'
+slonbase config set database.url          # asks for it, without showing what you type
+```
+
+`set` and `unset` change only that key: comments and the rest of the file stay, as do its owner
+and permissions. A value the server would refuse is refused, and nothing is written. Restart
+slonbase to apply a change.
+
+Secrets (`database.url`, `database.listen_url`, `server.sql_console_url`, `server.encryption_key`
+and `backups.encryption_key`) are masked by `show` and `get`, and `set` doesn't take them as an
+argument: type them when asked, or pipe them in (`set database.url < url.txt`). Changing
+`server.encryption_key` here doesn't re-encrypt anything: use [`rekey`](#rekey).
+
+The commands work on the file named by `--config` or `SLONBASE_CONFIG`. Without either they use
+the first of `./slonbase.toml`, `/etc/slonbase/config.toml` (the Linux packages) and
+`~/slonbase/slonbase.toml` (the installer on a Mac), and say which one. They see the environment
+of your shell, not of the running service. On a package install, use `sudo`:
+
+```sh
+sudo slonbase config show
+```
+
+The service's path flags and what `/etc/default/slonbase` sets still win over the file there, and
+the commands say so.
 
 ## superuser
 

@@ -10,6 +10,9 @@ changes, listed in its **Upgrading** section.
 
 ### Added
 
+- **Configuration commands.** `slonbase config show`, `get`, `set`, `unset` and `validate` read
+  and change the server's configuration without editing the file by hand. Secrets are masked,
+  comments stay, and a value the server would refuse isn't written (#659).
 - **One-command install on macOS.** `curl -fsSL https://slonbase.com/install.sh | sudo sh` now
   works on a Mac with Apple silicon and Homebrew: it sets up PostgreSQL, installs slonbase and
   starts it with a launchd agent. Run it again to upgrade. It is experimental and for development:
@@ -19,6 +22,14 @@ changes, listed in its **Upgrading** section.
   superuser's email and password, then shows a summary and installs nothing until you confirm.
   Without a terminal, with `SLONBASE_EMAIL` set (as scripts do) or with `SLONBASE_YES=1`, it asks
   nothing and takes the defaults. `SLONBASE_PG_VERSION` chooses the version.
+
+### Changed
+
+- `setup` keeps the comments and layout of a config file that exists, changing only what it has
+  to, and keeps its owner and permissions. It no longer replaces a config file that is a link:
+  give `--config` the file the link leads to.
+- A config file that doesn't parse is reported with the line number, without quoting the line,
+  which may hold a password.
 
 ### Fixed
 

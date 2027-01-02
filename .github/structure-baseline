@@ -48,7 +48,6 @@ long-function src/collections/validate.rs prepare_inner
 long-function src/collections/validate.rs validate_auth_methods
 long-function src/collections/validate.rs validate_options
 long-function src/collections/validate.rs validate_time_series
-long-function src/config.rs read
 long-function src/core.rs Core::load
 long-function src/cron_jobs/run.rs run_queued
 long-function src/events.rs pass
