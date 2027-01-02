@@ -738,21 +738,58 @@ service_runs() { # service_runs <name>
     fi
 }
 
+service_enabled() { [ "$SYSTEMD" = yes ] && systemctl is-enabled --quiet "$1" 2>/dev/null; }
+
+# whether postgresql.org's server of a major has a database cluster
+pgdg_has_data() { [ -s "/var/lib/pgsql/$1/data/PG_VERSION" ]; }
+
+# whether the distribution's server has one, wherever its unit says it is
+own_has_data() {
+    _dir=
+    if [ "$SYSTEMD" = yes ]; then
+        _dir=$(systemctl show -p Environment postgresql.service 2>/dev/null \
+            | tr ' ' '\n' | sed -n 's/^Environment=//; s/^PGDATA=//p' | tail -n 1)
+    fi
+    [ -s "${_dir:-/var/lib/pgsql/data}/PG_VERSION" ]
+}
+
+# The major of postgresql.org's to use when none is asked for and nothing answers: the newest
+# that runs, or else the newest with data (nothing when there is neither)
+pgdg_in_use() {
+    _running=
+    _data=
+    for _major in $(server_majors | sort -n); do
+        { [ "$_major" -ge 15 ] && [ -x "/usr/pgsql-$_major/bin/postgresql-$_major-setup" ]; } || continue
+        if service_runs "postgresql-$_major"; then
+            _running=$_major
+        elif pgdg_has_data "$_major"; then
+            _data=$_major
+        fi
+    done
+    printf '%s\n' "${_running:-$_data}"
+}
+
 # Whether postgresql.org's service of a major is the one to start on the Red Hat family, where
 # the distribution's server may be installed beside it
 pgdg_serves() { # pgdg_serves <major>
     [ -x "/usr/pgsql-$1/bin/postgresql-$1-setup" ] || return 1
     [ -x /usr/bin/postgresql-setup ] || return 0
     _own=$(/usr/bin/postgres --version 2>/dev/null | sed -n 's/^postgres (PostgreSQL) \([0-9]*\).*/\1/p')
-    if [ "$_own" = "$1" ]; then
-        # the same major twice: theirs only when it is the one that runs
-        service_runs "postgresql-$1"
-    else
-        # the one asked for or running; or the distribution's can't serve: too old, or
-        # without data where theirs has some
-        [ -n "$PG_VERSION" ] || [ -n "${running:-}" ] || [ "${_own:-0}" -lt 15 ] \
-            || { [ -s "/var/lib/pgsql/$1/data/PG_VERSION" ] && [ ! -s /var/lib/pgsql/data/PG_VERSION ]; }
+    # a version asked for that the distribution's isn't
+    [ -z "$PG_VERSION" ] || [ "$_own" = "$1" ] || return 0
+    # whichever is active, even one that doesn't answer yet
+    ! service_runs "postgresql-$1" || return 0
+    ! service_runs postgresql || return 1
+    if [ "$_own" != "$1" ]; then
+        # a server of this major answers, or the distribution's is too old to be used
+        if [ -n "${running:-}" ] || [ "${_own:-0}" -lt 15 ]; then
+            return 0
+        fi
     fi
+    # neither is active: the one enabled, or else the one with data
+    ! service_enabled postgresql || return 1
+    ! service_enabled "postgresql-$1" || return 0
+    pgdg_has_data "$1" && ! own_has_data
 }
 
 # "major name" of a cluster that Debian still has configured, of another major than 18
@@ -981,8 +1018,10 @@ else
     PG_SERVICE=postgresql
     PG_STATUS=postgresql
     if [ "$PM" = dnf ]; then
-        # the one asked for, else the one checked above, else the newest
-        major=${PG_VERSION:-${newest:-}}
+        # the one asked for, else the one that answers, else the one in use, else the newest
+        major=$PG_VERSION
+        [ -n "$major" ] || [ -z "${running:-}" ] || major=$((running / 10000))
+        [ -n "$major" ] || major=$(pgdg_in_use)
         [ -n "$major" ] || major=$(server_majors | sort -n | tail -n 1)
         if [ -n "$major" ] && pgdg_serves "$major"; then
             PG_SERVICE=postgresql-$major

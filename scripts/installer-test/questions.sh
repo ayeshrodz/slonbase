@@ -358,9 +358,43 @@ if [ ! -d /etc/dpkg/dpkg.cfg.d ]; then
     step "B10. both stopped, and only postgresql.org's has data"
     both_kinds 16 18 "" 18
     only_started postgresql-18 18
-    step "B11. the distribution's runs: postgresql.org's stays stopped"
-    both_kinds 16 18 postgresql 16
+    step "B11. the distribution's runs: postgresql.org's of the same major stays stopped"
+    both_kinds 16 16 postgresql 16
+    only_started postgresql 16
+    step "B12. a server of postgresql.org's answers, under no unit: its service is started"
+    both_kinds 16 17 by-hand 17
+    only_started postgresql-17 17
+
+    # systemd's answers, for what only it can tell
+    under_systemd() { # under_systemd <unit that is active, or ""> <the distribution's PGDATA>
+        mkdir -p /run/systemd/system
+        printf '#!/bin/sh\ncase $1 in\nis-active) [ "$3" = "%s" ] ;;\nis-enabled) false ;;\nshow) echo "Environment=PGDATA=%s" ;;\nstart) case $2 in postgresql*) echo "$2" >>/tmp/started ;; esac ;;\nesac\n' "$1" "$2" >/usr/local/bin/systemctl
+        chmod 755 /usr/local/bin/systemctl
+    }
+    without_systemd() { rm -rf /run/systemd/system /usr/local/bin/systemctl /srv/pgdata; }
+
+    step "B13. the distribution's data is in a folder of its own: it is not taken as unused"
+    both_kinds 16 18 "" 16
+    mkdir -p /srv/pgdata && echo 16 >/srv/pgdata/PG_VERSION
+    under_systemd "" /srv/pgdata
     only_started postgresql 18
+    without_systemd
+    step "B14. the distribution's is active but doesn't answer yet: nothing else is started"
+    both_kinds 16 18 "" 16
+    under_systemd postgresql /var/lib/pgsql/data
+    only_started postgresql 18
+    without_systemd
+    step "B15. both stopped, several from postgresql.org: the one with data"
+    mkdir -p /usr/pgsql-18/bin
+    printf '#!/bin/sh\necho "postgres (PostgreSQL) 18.1"\n' >/usr/pgsql-18/bin/postgres
+    printf '#!/bin/sh\nexit 0\n' >/usr/pgsql-18/bin/postgresql-18-setup
+    chmod 755 /usr/pgsql-18/bin/*
+    both_kinds 16 17 "" 17
+    only_started postgresql-17 17
+    rm -rf /usr/pgsql-18
+    step "B16. the same major twice, both stopped: the one with data"
+    both_kinds 16 16 "" 16
+    only_started postgresql-16 16
 fi
 
 step "C. PostgreSQL $wanted and a chosen password"
