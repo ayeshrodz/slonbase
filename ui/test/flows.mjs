@@ -71,8 +71,12 @@ export async function flows({ browser, base, api, email, password, viewport, fai
     await page.waitForLoadState("networkidle");
     await page.fill("input[type=email]", email);
     await page.fill("input[type=password]", password);
+    const listed = page.waitForResponse((r) => r.url().includes("/api/collections?"));
     await page.click("button[type=submit]");
     await page.waitForSelector(".sidebar");
+    // the dashboard has its list of collections: answered later, it could already have what a
+    // check then changes elsewhere
+    await (await listed).finished();
   };
   const visit = async (page, hash) => {
     await page.goto(`${base}/_/#${hash}`);
