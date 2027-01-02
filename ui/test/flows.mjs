@@ -71,8 +71,14 @@ export async function flows({ browser, base, api, email, password, viewport, fai
     await page.waitForLoadState("networkidle");
     await page.fill("input[type=email]", email);
     await page.fill("input[type=password]", password);
+    const listed = page.waitForResponse((r) => r.url().includes("/api/collections?"));
+    // (a sign-in that fails is reported by the wait below, not as an unhandled rejection)
+    listed.catch(() => {});
     await page.click("button[type=submit]");
     await page.waitForSelector(".sidebar");
+    // the dashboard has its list of collections: answered later, it could already have what a
+    // check then changes elsewhere
+    await (await listed).finished();
   };
   const visit = async (page, hash) => {
     await page.goto(`${base}/_/#${hash}`);
@@ -360,8 +366,11 @@ export async function flows({ browser, base, api, email, password, viewport, fai
     const all = (await call("GET", "/api/collections?perPage=500")).items.filter((c) => !c.system);
     const file = [...all, { name: "imported", type: "base", fields: [] }];
     await page.getByRole("button", { name: "Replace" }).click();
+    // pasting loads the collections again: the new one is added only once that is answered, so
+    // that the plan on screen lacks it (the page was idle before, and doesn't become so again)
+    const asked = page.waitForRequest((r) => r.url().includes("/api/collections?"));
     await page.getByLabel("The collections to import, as JSON").fill(JSON.stringify(file));
-    await page.waitForLoadState("networkidle");
+    await (await asked).response();
     await call("POST", "/api/collections", { name: "invoices", fields: [{ name: "total", type: "number" }] });
     const run = page.getByRole("button", { name: "Import", exact: true });
     await run.click();
