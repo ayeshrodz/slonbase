@@ -100,6 +100,8 @@ pub const KEYS: &[Key] = &[
 ];
 
 pub fn find(name: &str) -> Result<&'static Key> {
+    // (`key=value` typed as one word: the value may be a secret, and isn't repeated)
+    let name = name.split('=').next().unwrap_or(name);
     KEYS.iter().find(|k| k.name == name).with_context(|| {
         format!("there is no setting {name:?} (`slonbase config show` lists them all)")
     })
@@ -189,7 +191,8 @@ impl Key {
 const MASK: &str = "********";
 
 /// A connection URL without its passwords. Anything that isn't a URL (`host=… password=…`) is
-/// hidden whole. Where the text is ambiguous, more is hidden rather than less.
+/// hidden whole, and so is a URL where what is a password and what isn't could be read two
+/// ways: the driver ends the password at the first `@`, whatever follows.
 fn mask_url(url: &str) -> String {
     let Some((scheme, rest)) = url
         .split_once("://")
@@ -201,6 +204,16 @@ fn mask_url(url: &str) -> String {
         Some((user, host)) => (Some(user), host),
         None => (None, rest),
     };
+    if user.is_some_and(|user| user.contains(['/', '?', '#', '=', '&', '@'])) {
+        return MASK.to_string();
+    }
+    // a password with an `&` in it goes on past its parameter
+    if let Some((_, query)) = host.split_once('?')
+        && query.to_ascii_lowercase().contains("pass")
+        && query.split('&').any(|parameter| !parameter.contains('='))
+    {
+        return MASK.to_string();
+    }
     let user = match user {
         Some(user) => match user.split_once(':') {
             Some((name, _)) => format!("{name}:{MASK}@"),
@@ -417,10 +430,13 @@ mod tests {
                 "postgres://u:pw@h:5432/db",
                 "postgres://u:********@h:5432/db",
             ),
-            (
-                "postgresql://u:p@ss/w?d@h/db",
-                "postgresql://u:********@h/db",
-            ),
+            // (the driver ends the password at the first `@`: where that could be another
+            // one than here, nothing is shown)
+            ("postgresql://u:p@ss/w?d@h/db", "********"),
+            ("postgres://h/db?user=u&password=p@SECRET", "********"),
+            ("postgres://u@h/db?password=SECRET@x", "********"),
+            ("postgres://h:5432/db?user=u&password=pa@SECRET", "********"),
+            ("postgres://h/db?password=ab&cd", "********"),
             ("postgres://u@h/db", "postgres://u@h/db"),
             ("postgres://h/db", "postgres://h/db"),
             (

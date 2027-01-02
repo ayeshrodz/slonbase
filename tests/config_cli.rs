@@ -241,3 +241,120 @@ fn the_file_keeps_its_mode_and_a_link_is_not_written_through() {
     assert!(out.stderr.contains("link"), "{}", out.stderr);
     assert!(path.symlink_metadata().unwrap().file_type().is_symlink());
 }
+
+#[test]
+fn validate_and_set_refuse_what_only_a_start_would_find() {
+    let dir = tempfile::tempdir().unwrap();
+    for text in [
+        "[server]\nhttp_ca_file = \"/nonexistent.pem\"\n",
+        "[database]\nca_file = \"/nonexistent.pem\"\n",
+        "[security]\nprofile = \"hardened\"\n\n[database]\n\
+         url = \"postgres://u@db.example.com/app?sslmode=disable\"\n",
+        "[database]\nstatement_timeout = 3000000\n",
+    ] {
+        std::fs::write(dir.path().join("slonbase.toml"), text).unwrap();
+        let out = run(dir.path(), &["config", "validate"]);
+        assert!(!out.ok, "{text}");
+    }
+    std::fs::write(dir.path().join("slonbase.toml"), HAND_WRITTEN).unwrap();
+    for (key, value) in [
+        ("server.http_ca_file", "/nonexistent.pem"),
+        ("database.statement_timeout", "3000000"),
+        ("server.bind", "http://h:80"),
+        ("server.bind", "::1"),
+    ] {
+        let out = run(dir.path(), &["config", "set", key, value]);
+        assert!(!out.ok, "{key} = {value} was taken");
+        assert_eq!(file(dir.path()), HAND_WRITTEN);
+    }
+}
+
+#[test]
+fn no_error_repeats_a_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    for text in [
+        "database = \"postgres://u:hunter2@h/db\"\n",
+        "[server]\nencryption_key = 9182736450\n",
+    ] {
+        std::fs::write(dir.path().join("slonbase.toml"), text).unwrap();
+        let out = run(dir.path(), &["config", "validate"]);
+        assert!(!out.ok);
+        assert!(
+            !out.stderr.contains("hunter2") && !out.stderr.contains("9182736450"),
+            "{}",
+            out.stderr
+        );
+    }
+    let out = run(
+        dir.path(),
+        &["config", "set", "database.url=postgres://u:hunter2@h/db"],
+    );
+    assert!(!out.ok);
+    assert!(!out.stderr.contains("hunter2"), "{}", out.stderr);
+}
+
+#[test]
+fn unset_leaves_the_comments() {
+    let dir = tempfile::tempdir().unwrap();
+    for (before, after) in [
+        (
+            "# head\n[server]\n# why we listen here\nbind = \"a:1\" # gone with its line\n\
+             dev = true\n",
+            "# head\n[server]\n# why we listen here\ndev = true\n",
+        ),
+        ("# head\nserver.bind = \"a:1\"\n", "# head\n"),
+        (
+            "server = { bind = \"a:1\" } # note\n",
+            "server = {} # note\n",
+        ),
+        (
+            "[server]\r\nbind = \"a:1\"\r\n# end\r\n",
+            "[server]\r\n# end\r\n",
+        ),
+    ] {
+        std::fs::write(dir.path().join("slonbase.toml"), before).unwrap();
+        let out = run(dir.path(), &["config", "unset", "server.bind"]);
+        assert!(out.ok, "{}", out.stderr);
+        assert_eq!(file(dir.path()), after, "{before:?}");
+    }
+}
+
+#[test]
+fn set_keeps_line_endings_and_a_byte_order_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = "\u{feff}[server]\r\nbind = \"a:1\"\r\n";
+    std::fs::write(dir.path().join("slonbase.toml"), before).unwrap();
+    let out = run(dir.path(), &["config", "set", "server.bind", "b:2"]);
+    assert!(out.ok, "{}", out.stderr);
+    assert_eq!(file(dir.path()), before.replace("a:1", "b:2"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_secret_written_into_a_file_others_may_read_closes_it_to_them() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = hand_written();
+    let path = dir.path().join("slonbase.toml");
+    std::fs::write(&path, "[server]\nbind = \"a:1\"\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let mode = || std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert!(run(dir.path(), &["config", "set", "server.bind", "b:2"]).ok);
+    assert_eq!(mode(), 0o644);
+    let out = run_with(
+        dir.path(),
+        &["config", "set", "database.url"],
+        &[],
+        "postgres://u:pw@h/db\n",
+    );
+    assert!(out.ok, "{}", out.stderr);
+    assert_eq!(mode(), 0o640);
+}
+
+#[test]
+fn what_is_added_to_a_file_of_comments_goes_under_them() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("slonbase.toml"), "# mine\n").unwrap();
+    let out = run(dir.path(), &["config", "set", "server.bind", "a:1"]);
+    assert!(out.ok, "{}", out.stderr);
+    assert_eq!(file(dir.path()), "# mine\n\n[server]\nbind = \"a:1\"\n");
+}

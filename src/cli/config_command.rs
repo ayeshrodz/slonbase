@@ -1,13 +1,15 @@
 //! `slonbase config`: reading and changing the server's configuration.
 
 use std::io::{BufRead, IsTerminal, Write};
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::Subcommand;
 
 use crate::config::keys::{self, KEYS, Key};
-use crate::config::{self, Loaded, Overrides, edit};
+use crate::config::{self, Config, Loaded, Overrides, edit};
+use crate::db;
 
 #[derive(Subcommand)]
 pub(super) enum ConfigAction {
@@ -56,7 +58,7 @@ pub(super) fn run(
         path: if named {
             config.to_path_buf()
         } else {
-            find_file(config)
+            find_file(config)?
         },
         named,
     };
@@ -69,15 +71,50 @@ pub(super) fn run(
     }
 }
 
-/// The first config file there is: in this folder, then where the installers put it.
-fn find_file(default: &Path) -> PathBuf {
-    let home = std::env::var_os("HOME").map(|home| Path::new(&home).join("slonbase/slonbase.toml"));
-    [Some(default.to_path_buf()), Some(PACKAGED.into()), home]
-        .into_iter()
-        .flatten()
-        // (one that can't be looked at is still there: reading it says why)
-        .find(|path| !matches!(path.try_exists(), Ok(false)))
-        .unwrap_or_else(|| default.to_path_buf())
+/// The config file to work on when none is named: the one in this folder, or the one where an
+/// installer puts it (a package's folder counts even before it has a file).
+fn find_file(default: &Path) -> Result<PathBuf> {
+    // (one that can't be looked at is still there: reading it says why)
+    let there = |path: &Path| !matches!(path.try_exists(), Ok(false));
+    if there(default) {
+        refuse_another_users(default)?;
+        return Ok(default.to_path_buf());
+    }
+    let packaged = Path::new(PACKAGED);
+    if there(packaged) || packaged.parent().is_some_and(Path::is_dir) {
+        return Ok(packaged.to_path_buf());
+    }
+    Ok(std::env::var_os("HOME")
+        .map(|home| Path::new(&home).join("slonbase/slonbase.toml"))
+        .filter(|path| there(path))
+        .unwrap_or_else(|| default.to_path_buf()))
+}
+
+/// Run as root, a file that happens to be in the folder may be anyone's: a password written
+/// into it would be theirs to read.
+#[cfg(unix)]
+fn refuse_another_users(path: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: `geteuid` only returns the caller's user
+    if unsafe { libc::geteuid() } != 0 {
+        return Ok(());
+    }
+    let owner = std::fs::symlink_metadata(path)?.uid();
+    let caller = std::env::var("SUDO_UID")
+        .ok()
+        .and_then(|id| id.parse().ok());
+    if owner != 0 && Some(owner) != caller {
+        anyhow::bail!(
+            "{} belongs to another user: name it with --config if you mean it",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn refuse_another_users(_path: &Path) -> Result<()> {
+    Ok(())
 }
 
 /// Says which file is read, and what about it isn't visible from here.
@@ -165,6 +202,9 @@ fn get(target: &Target, key: &Key, overrides: Overrides) -> Result<()> {
 }
 
 fn set(target: &Target, key: &Key, value: Option<String>, overrides: &Overrides) -> Result<()> {
+    // before a secret is asked for: which file it goes into, and that it can
+    announce(target);
+    edit::check_writable(&target.path)?;
     let text = match (key.secret, value) {
         (Some(_), Some(_)) => anyhow::bail!(
             "{} is a secret: leave the value out, then type it or pipe it in, so that it isn't \
@@ -175,8 +215,8 @@ fn set(target: &Target, key: &Key, value: Option<String>, overrides: &Overrides)
         (None, Some(value)) => value,
         (None, None) => anyhow::bail!("give {} a value", key.name),
     };
-    announce(target);
-    edit::set(&target.path, key, key.parse(&text)?).context("nothing was written")?;
+    edit::set(&target.path, key, key.parse(&text)?, &check_startup)
+        .context("nothing was written")?;
     eprintln!("Set {}. Restart slonbase to apply it.", key.name);
     warn_if_overridden(target, key, overrides);
     Ok(())
@@ -184,7 +224,7 @@ fn set(target: &Target, key: &Key, value: Option<String>, overrides: &Overrides)
 
 fn unset(target: &Target, key: &Key) -> Result<()> {
     announce(target);
-    if edit::unset(&target.path, key).context("nothing was written")? {
+    if edit::unset(&target.path, key, &check_startup).context("nothing was written")? {
         eprintln!("Removed {}. Restart slonbase to apply it.", key.name);
     } else {
         eprintln!("{} is not in the file: nothing to remove.", key.name);
@@ -266,9 +306,51 @@ fn validate(target: &Target, overrides: Overrides) -> Result<()> {
     }
     announce(target);
     let loaded = config::read(&target.path, overrides)?;
-    edit::check_values(&loaded.effective)?;
+    check_startup(&loaded.effective)?;
     eprintln!("The configuration is valid.");
     Ok(())
+}
+
+/// What the server would refuse at start, beyond what [`config::read`] checks: addresses it
+/// can't listen on, database URLs it won't connect with, and CA files it can't load.
+fn check_startup(config: &Config) -> Result<()> {
+    let binds = [
+        ("server.bind", Some(&config.server.bind)),
+        ("server.metrics_bind", config.server.metrics_bind.as_ref()),
+    ];
+    for (name, bind) in binds {
+        if bind.is_some_and(|bind| !is_address(bind)) {
+            anyhow::bail!("{name} must be an address and a port, such as 127.0.0.1:8090");
+        }
+    }
+    let urls = [
+        ("database.url", &config.database.url),
+        ("database.listen_url", &config.database.listen_url),
+        ("server.sql_console_url", &config.server.sql_console_url),
+    ];
+    for (name, url) in urls {
+        if let Some(url) = url {
+            db::check_url(url, config.security.key_exchange()).context(name)?;
+        }
+    }
+    db::roots(config.database.ca_file.as_deref()).context("database.ca_file")?;
+    if let Some(path) = &config.server.http_ca_file {
+        crate::http::certificates(path).context("server.http_ca_file")?;
+    }
+    Ok(())
+}
+
+/// Whether `bind` is a host and a port that can be listened on.
+fn is_address(bind: &str) -> bool {
+    bind.parse::<SocketAddr>().is_ok()
+        || bind.rsplit_once(':').is_some_and(|(host, port)| {
+            port.parse::<u16>().is_ok()
+                && (host.parse::<IpAddr>().is_ok()
+                    || !host.is_empty()
+                        && host
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || "-._".contains(c)))
+        })
 }
 
 #[cfg(test)]

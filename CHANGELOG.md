@@ -26,10 +26,13 @@ changes, listed in its **Upgrading** section.
 ### Changed
 
 - `setup` keeps the comments and layout of a config file that exists, changing only what it has
-  to, and keeps its owner and permissions. It no longer replaces a config file that is a link:
-  give `--config` the file the link leads to.
+  to, and keeps its owner and permissions where it can.
 - A config file that doesn't parse is reported with the line number, without quoting the line,
   which may hold a password.
+- A `database.statement_timeout` over 2147483 seconds, which PostgreSQL refuses on every
+  connection, is refused at start.
+- A new installation gets the hook limits also when its config file exists already, names no
+  database and sets neither limit.
 
 ### Fixed
 

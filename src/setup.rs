@@ -146,13 +146,9 @@ pub async fn perform(
         Some(url) => {
             let mut updated = loaded.clone();
             // a new installation (not a reconnection) starts with limits on hook code; a configuration file that
-            // exists already is left as its owner wrote it
+            // sets one already, or names a database, is left as its owner wrote it
             // (what a flag or an environment variable set for this run is kept as it is)
-            if created
-                && !updated.path.exists()
-                && updated.file.hooks.timeout_seconds == 0
-                && updated.file.hooks.memory_limit_mb == 0
-            {
+            if created && is_new_installation(&updated) {
                 updated.file.hooks.timeout_seconds = 60;
                 updated.file.hooks.memory_limit_mb = 128;
                 if !updated.hook_timeout_overridden {
@@ -178,15 +174,21 @@ pub async fn perform(
     Ok((pool, new_config))
 }
 
-/// A new installation (no database configured and no configuration file yet) starts with
+/// Whether the config file names no database and sets neither hook limit. `slonbase config set`
+/// may have made the file before the installation is set up.
+fn is_new_installation(loaded: &Loaded) -> bool {
+    let text = std::fs::read_to_string(&loaded.path).unwrap_or_default();
+    loaded.file.database.url.is_none()
+        && ["hooks.timeout_seconds", "hooks.memory_limit_mb"]
+            .iter()
+            .all(|name| config::keys::find(name).is_ok_and(|key| !config::edit::sets(&text, key)))
+}
+
+/// A new installation (no database configured, see also [`is_new_installation`]) starts with
 /// limits on hook code, unless a flag or an environment variable set them. Only the running
 /// configuration changes here; the file is written when setup creates the installation.
 pub fn apply_new_install_hook_limits(loaded: &mut Loaded) {
-    if loaded.effective.database.url.is_some()
-        || loaded.path.exists()
-        || loaded.file.hooks.timeout_seconds != 0
-        || loaded.file.hooks.memory_limit_mb != 0
-    {
+    if loaded.effective.database.url.is_some() || !is_new_installation(loaded) {
         return;
     }
     if !loaded.hook_timeout_overridden {
@@ -337,6 +339,23 @@ mod hook_limit_tests {
 
     fn loaded(dir: &std::path::Path, overrides: Overrides) -> Loaded {
         load(&dir.join("slonbase.toml"), overrides).unwrap()
+    }
+
+    /// `config set` can create the file before the installation is set up.
+    #[test]
+    fn a_file_with_neither_limit_and_no_database_is_still_a_new_installation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("slonbase.toml");
+        for (text, seconds) in [
+            ("[server]\nbind = \"127.0.0.1:1\"\n", 60),
+            ("[hooks]\ntimeout_seconds = 0\n", 0),
+            ("[database]\nurl = \"postgres://localhost/x\"\n", 0),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let mut loaded = loaded(dir.path(), Overrides::default());
+            apply_new_install_hook_limits(&mut loaded);
+            assert_eq!(loaded.effective.hooks.timeout_seconds, seconds, "{text}");
+        }
     }
 
     #[test]

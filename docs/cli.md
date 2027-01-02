@@ -168,7 +168,7 @@ those in the dashboard. Keys are written as `section.key`, such as `server.bind`
 | `get` | Prints one setting |
 | `set` | Changes one setting in the file, and creates the file if there is none |
 | `unset` | Removes a setting from the file, which gives it its default |
-| `validate` | Checks the configuration as a start of the server would, without connecting to anything |
+| `validate` | Checks the configuration, addresses and CA files as a start of the server would, without connecting to anything |
 
 ```sh
 slonbase config set server.bind 0.0.0.0:8090
@@ -177,8 +177,8 @@ slonbase config set database.url          # asks for it, without showing what yo
 ```
 
 `set` and `unset` change only that key: comments and the rest of the file stay, as do its owner
-and permissions. A value the server would refuse is refused, and nothing is written. Restart
-slonbase to apply a change.
+and permissions (a file that holds a secret is closed to other users of the machine). A value
+the server would refuse is refused, and nothing is written. Restart slonbase to apply a change.
 
 Secrets (`database.url`, `database.listen_url`, `server.sql_console_url`, `server.encryption_key`
 and `backups.encryption_key`) are masked by `show` and `get`, and `set` doesn't take them as an
@@ -186,8 +186,9 @@ argument: type them when asked, or pipe them in (`set database.url < url.txt`). 
 `server.encryption_key` here doesn't re-encrypt anything: use [`rekey`](#rekey).
 
 The commands work on the file named by `--config` or `SLONBASE_CONFIG`. Without either they use
-the first of `./slonbase.toml`, `/etc/slonbase/config.toml` (the Linux packages) and
-`~/slonbase/slonbase.toml` (the installer on a Mac), and say which one. They see the environment
+the first of `./slonbase.toml`, `/etc/slonbase/config.toml` (wherever the Linux packages made
+`/etc/slonbase`) and `~/slonbase/slonbase.toml` (the installer on a Mac), and say which one. As
+root, a `./slonbase.toml` that belongs to another user is refused. They see the environment
 of your shell, not of the running service. On a package install, use `sudo`:
 
 ```sh
