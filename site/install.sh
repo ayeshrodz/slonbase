@@ -730,6 +730,31 @@ start_service() { # start_service <name>
     fi
 }
 
+service_runs() { # service_runs <name>
+    if [ "$SYSTEMD" = yes ]; then
+        systemctl is-active --quiet "$1"
+    else
+        command -v service >/dev/null 2>&1 && service "$1" status >/dev/null 2>&1
+    fi
+}
+
+# Whether postgresql.org's service of a major is the one to start on the Red Hat family, where
+# the distribution's server may be installed beside it
+pgdg_serves() { # pgdg_serves <major>
+    [ -x "/usr/pgsql-$1/bin/postgresql-$1-setup" ] || return 1
+    [ -x /usr/bin/postgresql-setup ] || return 0
+    _own=$(/usr/bin/postgres --version 2>/dev/null | sed -n 's/^postgres (PostgreSQL) \([0-9]*\).*/\1/p')
+    if [ "$_own" = "$1" ]; then
+        # the same major twice: theirs only when it is the one that runs
+        service_runs "postgresql-$1"
+    else
+        # the one asked for or running; or the distribution's can't serve: too old, or
+        # without data where theirs has some
+        [ -n "$PG_VERSION" ] || [ -n "${running:-}" ] || [ "${_own:-0}" -lt 15 ] \
+            || { [ -s "/var/lib/pgsql/$1/data/PG_VERSION" ] && [ ! -s /var/lib/pgsql/data/PG_VERSION ]; }
+    fi
+}
+
 # "major name" of a cluster that Debian still has configured, of another major than 18
 other_cluster() {
     for _conf in /etc/postgresql/[0-9]*/*/postgresql.conf; do
@@ -955,13 +980,11 @@ else
     # postgresql.org's RPMs keep each major apart, with a service and a setup tool of its own
     PG_SERVICE=postgresql
     PG_STATUS=postgresql
-    # (beside the distribution's server, only for a version asked for that it isn't)
-    if [ "$PM" = dnf ] && { [ ! -x /usr/bin/postgresql-setup ] \
-        || { [ -n "$PG_VERSION" ] && ! /usr/bin/postgres --version 2>/dev/null | grep -q " $PG_VERSION\."; }; }; then
+    if [ "$PM" = dnf ]; then
         # the one asked for, else the one checked above, else the newest
         major=${PG_VERSION:-${newest:-}}
         [ -n "$major" ] || major=$(server_majors | sort -n | tail -n 1)
-        if [ -n "$major" ] && [ -x "/usr/pgsql-$major/bin/postgresql-$major-setup" ]; then
+        if [ -n "$major" ] && pgdg_serves "$major"; then
             PG_SERVICE=postgresql-$major
             PG_STATUS=$PG_SERVICE
             # (also when an earlier run stopped between installing it and this)

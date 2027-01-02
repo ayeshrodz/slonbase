@@ -322,6 +322,45 @@ if [ ! -d /etc/dpkg/dpkg.cfg.d ]; then
     remove_slonbase
     rm -f /etc/slonbase/config.toml
     echo "ok: 18, the one asked for"
+
+    # Stand-ins for the distribution's server beside one from postgresql.org. The database
+    # answers once a service has been started, or from the beginning when one already runs.
+    both_kinds() { # both_kinds <distribution's major> <postgresql.org's> <unit that runs, or ""> <major that answers>
+        rm -f /tmp/started
+        printf '#!/bin/sh\nexit 0\n' >/usr/bin/postgresql-setup
+        printf '#!/bin/sh\necho "postgres (PostgreSQL) %s.1"\n' "$1" >/usr/bin/postgres
+        mkdir -p "/usr/pgsql-$2/bin" "/var/lib/pgsql/$2/data"
+        echo "$2" >"/var/lib/pgsql/$2/data/PG_VERSION"
+        printf '#!/bin/sh\necho "postgres (PostgreSQL) %s.1"\n' "$2" >"/usr/pgsql-$2/bin/postgres"
+        printf '#!/bin/sh\nexit 0\n' >"/usr/pgsql-$2/bin/postgresql-$2-setup"
+        printf '#!/bin/sh\n[ -n "%s" ] || [ -s /tmp/started ] || exit 2\necho %s0000\n' "$3" "$4" >/usr/local/bin/psql
+        cp /usr/local/bin/service /tmp/service.real
+        printf '#!/bin/sh\ncase $2 in\nstatus) [ "$1" = "%s" ] ;;\nstart) echo "$1" >>/tmp/started ;;\nesac\n' "$3" >/usr/local/bin/service
+        chmod 755 /usr/bin/postgresql-setup /usr/bin/postgres "/usr/pgsql-$2/bin/"* /usr/local/bin/psql /usr/local/bin/service
+    }
+    only_started() { # only_started <the service> <postgresql.org's major>
+        SLONBASE_EMAIL=a@example.com sh -c "$piped" >/tmp/both.log 2>&1 || true
+        mv /tmp/service.real /usr/local/bin/service
+        rm -rf /usr/bin/postgresql-setup /usr/bin/postgres /usr/local/bin/psql "/usr/pgsql-$2" "/var/lib/pgsql/$2"
+        [ "$(sort -u /tmp/started 2>/dev/null)" = "$1" ] \
+            || { cat /tmp/both.log; cat /tmp/started; fail "not only $1 was started"; }
+        remove_slonbase
+        rm -f /etc/slonbase/config.toml
+        echo "ok: $1"
+    }
+
+    step "B8. postgresql.org's runs, the distribution's of the same major is unused"
+    both_kinds 16 16 postgresql-16 16
+    only_started postgresql-16 16
+    step "B9. postgresql.org's runs, the distribution's is too old"
+    both_kinds 13 16 postgresql-16 16
+    only_started postgresql-16 16
+    step "B10. both stopped, and only postgresql.org's has data"
+    both_kinds 16 18 "" 18
+    only_started postgresql-18 18
+    step "B11. the distribution's runs: postgresql.org's stays stopped"
+    both_kinds 16 18 postgresql 16
+    only_started postgresql 18
 fi
 
 step "C. PostgreSQL $wanted and a chosen password"
