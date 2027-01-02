@@ -1666,7 +1666,8 @@ fn parse_topics(value: &Value) -> Result<Vec<Topic>, ApiError> {
         .collect()
 }
 
-/// Sends a message to a client of this instance if it's subscribed to `topic`.
+/// Sends a message to a client of this instance if it's subscribed to `topic`. A client it
+/// doesn't fit is disconnected, as for an event.
 pub fn send_to_client(core: &Core, client_id: &str, topic: &str, data: String) -> bool {
     let Some(client) = core.realtime.get(client_id) else {
         return false;
@@ -1678,11 +1679,33 @@ pub fn send_to_client(core: &Core, client_id: &str, topic: &str, data: String) -
         .topics
         .iter()
         .any(|t| t.raw == topic);
-    subscribed
-        && client.sender.push(Message {
+    if !subscribed {
+        return false;
+    }
+    push_or_disconnect(
+        core,
+        client_id,
+        &client,
+        Message {
             event: topic.to_string(),
             data,
-        })
+        },
+    )
+}
+
+/// Adds a message to a client's stream. One that can't keep up (or is gone) is disconnected,
+/// and what waits for it is let go: false then, and when it was disconnected already.
+fn push_or_disconnect(core: &Core, client_id: &str, client: &Client, message: Message) -> bool {
+    if client.sender.push(message) {
+        return true;
+    }
+    // (a closed one was disconnected while the message was prepared)
+    if !client.sender.is_closed() {
+        tracing::warn!(client = %client_id, "realtime client too slow, disconnecting");
+        client.sender.discard();
+        core.realtime.remove(client_id);
+    }
+    false
 }
 
 // ---------------------------------------------------------------------------
@@ -2158,14 +2181,7 @@ fn send(core: &Core, messages: Vec<(Target, Message)>) {
             core.realtime.remove(&target.client_id);
             continue;
         }
-        // (a closed one was disconnected while the event was prepared)
-        if !target.client.sender.push(message) && !target.client.sender.is_closed() {
-            // a client that can't keep up (or is gone) is disconnected, and what waits for
-            // it is let go
-            tracing::warn!(client = %target.client_id, "realtime client too slow, disconnecting");
-            target.client.sender.discard();
-            core.realtime.remove(&target.client_id);
-        }
+        push_or_disconnect(core, &target.client_id, &target.client, message);
     }
 }
 

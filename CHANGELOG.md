@@ -24,6 +24,8 @@ changes, listed in its **Upgrading** section.
 
 - A realtime stream could deliver a later event after one it had failed to send, instead of
   ending, so the client never learned it had missed one (#663).
+- A message sent to a realtime client that has no room for it (an OAuth2 sign-in's, for one) now
+  ends the client's stream instead of being dropped from it.
 - The installer no longer pulls in the distribution's PostgreSQL server on a Red Hat family machine
   that already has one, and then starts it instead.
 - The installer's `psql` can't prompt for a password, or read it from the piped script.
