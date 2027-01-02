@@ -22,6 +22,8 @@ changes, listed in its **Upgrading** section.
 
 ### Fixed
 
+- A realtime stream could deliver a later event after one it had failed to send, instead of
+  ending, so the client never learned it had missed one (#663).
 - The installer no longer pulls in the distribution's PostgreSQL server on a Red Hat family machine
   that already has one, and then starts it instead.
 - The installer's `psql` can't prompt for a password, or read it from the piped script.

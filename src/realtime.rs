@@ -263,6 +263,16 @@ mod outbox {
             true
         }
 
+        /// Nothing more is added: the stream ends once it has read what waits.
+        pub(super) fn close(&self) {
+            self.0.state.lock().expect("outbox lock").closed = true;
+            self.0.ready.notify_one();
+        }
+
+        pub(super) fn is_closed(&self) -> bool {
+            self.0.state.lock().expect("outbox lock").closed
+        }
+
         /// Ends the stream without what waits for it.
         pub(super) fn discard(&self) {
             let mut state = self.0.state.lock().expect("outbox lock");
@@ -277,8 +287,7 @@ mod outbox {
     impl Drop for Sender {
         /// The stream ends once it has read what waits.
         fn drop(&mut self) {
-            self.0.state.lock().expect("outbox lock").closed = true;
-            self.0.ready.notify_one();
+            self.close();
         }
     }
 
@@ -637,9 +646,12 @@ impl Hub {
         Ok(receiver)
     }
 
+    /// Forgets a client and ends its stream. Events being prepared for it still hold it: the
+    /// stream is closed here so that none of them is added after the one it lost.
     fn remove(&self, id: &str) {
         let mut clients = self.clients.lock().expect("hub lock");
         if let Some(client) = clients.all.remove(id) {
+            client.sender.close();
             let subscriptions = client.subscriptions.lock().expect("subscriptions lock");
             clients.unindex(id, &subscriptions.topics);
         }
@@ -794,6 +806,9 @@ impl Hub {
     /// Disconnects every client (their streams end).
     pub fn disconnect_all(&self) {
         let mut clients = self.clients.lock().expect("hub lock");
+        for client in clients.all.values() {
+            client.sender.close();
+        }
         clients.all.clear();
         clients.by_collection.clear();
     }
@@ -2143,7 +2158,8 @@ fn send(core: &Core, messages: Vec<(Target, Message)>) {
             core.realtime.remove(&target.client_id);
             continue;
         }
-        if !target.client.sender.push(message) {
+        // (a closed one was disconnected while the event was prepared)
+        if !target.client.sender.push(message) && !target.client.sender.is_closed() {
             // a client that can't keep up (or is gone) is disconnected, and what waits for
             // it is let go
             tracing::warn!(client = %target.client_id, "realtime client too slow, disconnecting");
@@ -3649,14 +3665,22 @@ mod index_tests {
         assert!(ids(&hub, &["posts", "pbc_123"]).is_empty());
         assert_eq!(ids(&hub, &["users"]), ["a"]);
 
-        // a client removed while it subscribes isn't indexed again
+        // a client removed while it subscribes isn't indexed again, and whoever still holds it
+        // can't add to its stream
         let client = hub.get("a").unwrap();
+        let c = hub.get("c").unwrap();
+        let event = || Message {
+            event: "custom/news".into(),
+            data: "{}".into(),
+        };
         hub.remove("a");
+        assert!(!client.sender.push(event()));
         let topics = parse_topics(&json!(["posts/*"])).unwrap();
         hub.update_subscriptions("a", &client, |s| s.topics = topics);
         assert!(ids(&hub, &["posts", "users"]).is_empty());
         hub.disconnect_all();
         assert!(hub.clients.lock().unwrap().by_collection.is_empty());
+        assert!(!c.sender.push(event()));
     }
 }
 

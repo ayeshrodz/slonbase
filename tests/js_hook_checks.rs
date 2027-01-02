@@ -958,6 +958,48 @@ async fn realtime_events_follow_enrich_hooks() {
     server.stop().await;
 }
 
+/// Events that wait together are prepared together: one that the server fails on still ends
+/// the stream before any later one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_event_follows_one_the_server_failed_on() {
+    let Some(server) = Server::start(WATCHED).await else {
+        return;
+    };
+    server
+        .collection("watched", json!([{ "name": "nick", "type": "text" }]))
+        .await;
+    let mut stream = slonbase::server::router(server.app.clone())
+        .oneshot(Request::get("/api/realtime").body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+        .into_body();
+    let mut buffer = String::new();
+    let (_, connect) = next_event(&mut stream, &mut buffer).await.unwrap();
+    let (status, res) = server
+        .guest(
+            "POST",
+            "/api/realtime",
+            Some(json!({ "clientId": connect["clientId"], "subscriptions": ["watched/*"] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{res}");
+
+    let held = server.app.core().unwrap().realtime.hold_delivery().await;
+    for nick in ["sent", "down", "after"] {
+        let (status, res) = server
+            .admin("POST", &records("watched"), Some(json!({ "nick": nick })))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{res}");
+    }
+    drop(held);
+    let (_, event) = next_event(&mut stream, &mut buffer).await.unwrap();
+    assert_eq!(event["record"]["nick"], "sent", "{event}");
+    let next = next_event(&mut stream, &mut buffer).await;
+    assert!(next.is_none(), "{next:?}");
+
+    server.stop().await;
+}
+
 const LEFT: &str = r#"
 onRecordCreateRequest((e) => {
   e.record.hide("nick");
