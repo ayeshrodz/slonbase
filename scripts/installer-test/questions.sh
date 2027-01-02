@@ -395,6 +395,9 @@ if [ ! -d /etc/dpkg/dpkg.cfg.d ]; then
     step "B16. the same major twice, both stopped: the one with data"
     both_kinds 16 16 "" 16
     only_started postgresql-16 16
+    step "B17. both stopped, the unused distribution's is the newer: the one with data"
+    both_kinds 18 16 "" 16
+    only_started postgresql-16 16
 fi
 
 step "C. PostgreSQL $wanted and a chosen password"
