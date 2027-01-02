@@ -72,6 +72,8 @@ export async function flows({ browser, base, api, email, password, viewport, fai
     await page.fill("input[type=email]", email);
     await page.fill("input[type=password]", password);
     const listed = page.waitForResponse((r) => r.url().includes("/api/collections?"));
+    // (a sign-in that fails is reported by the wait below, not as an unhandled rejection)
+    listed.catch(() => {});
     await page.click("button[type=submit]");
     await page.waitForSelector(".sidebar");
     // the dashboard has its list of collections: answered later, it could already have what a
