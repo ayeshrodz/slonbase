@@ -24,6 +24,8 @@ changes, listed in its **Upgrading** section.
 
 - The installer no longer pulls in the distribution's PostgreSQL server on a Red Hat family machine
   that already has one, and then starts it instead.
+- The installer starts the PostgreSQL service that runs, on a Red Hat family machine with both
+  the distribution's server and one from postgresql.org installed (#662).
 - The installer's `psql` can't prompt for a password, or read it from the piped script.
 
 ## [2.8.7] - 2026-12-29

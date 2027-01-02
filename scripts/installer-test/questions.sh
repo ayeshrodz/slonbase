@@ -322,6 +322,92 @@ if [ ! -d /etc/dpkg/dpkg.cfg.d ]; then
     remove_slonbase
     rm -f /etc/slonbase/config.toml
     echo "ok: 18, the one asked for"
+
+    # Stand-ins for the distribution's server beside one from postgresql.org. The database
+    # answers once a service has been started, or from the beginning when one already runs.
+    both_kinds() { # both_kinds <distribution's major> <postgresql.org's> <unit that runs, or ""> <major that answers>
+        rm -f /tmp/started
+        printf '#!/bin/sh\nexit 0\n' >/usr/bin/postgresql-setup
+        printf '#!/bin/sh\necho "postgres (PostgreSQL) %s.1"\n' "$1" >/usr/bin/postgres
+        mkdir -p "/usr/pgsql-$2/bin" "/var/lib/pgsql/$2/data"
+        echo "$2" >"/var/lib/pgsql/$2/data/PG_VERSION"
+        printf '#!/bin/sh\necho "postgres (PostgreSQL) %s.1"\n' "$2" >"/usr/pgsql-$2/bin/postgres"
+        printf '#!/bin/sh\nexit 0\n' >"/usr/pgsql-$2/bin/postgresql-$2-setup"
+        printf '#!/bin/sh\n[ -n "%s" ] || [ -s /tmp/started ] || exit 2\necho %s0000\n' "$3" "$4" >/usr/local/bin/psql
+        cp /usr/local/bin/service /tmp/service.real
+        printf '#!/bin/sh\ncase $2 in\nstatus) [ "$1" = "%s" ] ;;\nstart) echo "$1" >>/tmp/started ;;\nesac\n' "$3" >/usr/local/bin/service
+        chmod 755 /usr/bin/postgresql-setup /usr/bin/postgres "/usr/pgsql-$2/bin/"* /usr/local/bin/psql /usr/local/bin/service
+    }
+    only_started() { # only_started <the service> <postgresql.org's major>
+        SLONBASE_EMAIL=a@example.com sh -c "$piped" >/tmp/both.log 2>&1 || true
+        mv /tmp/service.real /usr/local/bin/service
+        rm -rf /usr/bin/postgresql-setup /usr/bin/postgres /usr/local/bin/psql "/usr/pgsql-$2" "/var/lib/pgsql/$2"
+        [ "$(sort -u /tmp/started 2>/dev/null)" = "$1" ] \
+            || { cat /tmp/both.log; cat /tmp/started; fail "not only $1 was started"; }
+        remove_slonbase
+        rm -f /etc/slonbase/config.toml
+        echo "ok: $1"
+    }
+
+    step "B8. postgresql.org's runs, the distribution's of the same major is unused"
+    both_kinds 16 16 postgresql-16 16
+    only_started postgresql-16 16
+    step "B9. postgresql.org's runs, the distribution's is too old"
+    both_kinds 13 16 postgresql-16 16
+    only_started postgresql-16 16
+    step "B10. both stopped, and only postgresql.org's has data"
+    both_kinds 16 18 "" 18
+    only_started postgresql-18 18
+    step "B11. the distribution's runs: postgresql.org's of the same major stays stopped"
+    both_kinds 16 16 postgresql 16
+    only_started postgresql 16
+    step "B12. a server of postgresql.org's answers, under no unit: its service is started"
+    both_kinds 16 17 by-hand 17
+    only_started postgresql-17 17
+
+    # systemd's answers, for what only it can tell
+    under_systemd() { # under_systemd <unit that is active, or ""> <the distribution's PGDATA> <unit enabled>
+        cp /usr/local/bin/systemctl /tmp/systemctl.real
+        mkdir -p /run/systemd/system
+        printf '#!/bin/sh\ncase $1 in\nis-active) [ "$3" = "%s" ] ;;\nis-enabled) [ "$3" = "%s" ] ;;\nshow) echo "Environment=PGDATA=%s" ;;\nstart) case $2 in postgresql*) echo "$2" >>/tmp/started ;; esac ;;\nesac\n' "$1" "${3:-}" "$2" >/usr/local/bin/systemctl
+        chmod 755 /usr/local/bin/systemctl
+    }
+    # (back to the stand-in the later steps need for postgresql-setup)
+    without_systemd() {
+        rm -rf /run/systemd/system /srv/pgdata
+        mv /tmp/systemctl.real /usr/local/bin/systemctl
+    }
+
+    step "B13. the distribution's data is in a folder of its own: it is not taken as unused"
+    both_kinds 16 18 "" 16
+    mkdir -p /srv/pgdata && echo 16 >/srv/pgdata/PG_VERSION
+    under_systemd "" /srv/pgdata
+    only_started postgresql 18
+    without_systemd
+    step "B14. the distribution's is active but doesn't answer yet: nothing else is started"
+    both_kinds 16 18 "" 16
+    under_systemd postgresql /var/lib/pgsql/data
+    only_started postgresql 18
+    without_systemd
+    step "B15. both stopped, several from postgresql.org: the one with data"
+    mkdir -p /usr/pgsql-18/bin
+    printf '#!/bin/sh\necho "postgres (PostgreSQL) 18.1"\n' >/usr/pgsql-18/bin/postgres
+    printf '#!/bin/sh\nexit 0\n' >/usr/pgsql-18/bin/postgresql-18-setup
+    chmod 755 /usr/pgsql-18/bin/*
+    both_kinds 16 17 "" 17
+    only_started postgresql-17 17
+    rm -rf /usr/pgsql-18
+    step "B16. the same major twice, both stopped: the one with data"
+    both_kinds 16 16 "" 16
+    only_started postgresql-16 16
+    step "B17. both stopped, the unused distribution's is the newer: the one with data"
+    both_kinds 18 16 "" 16
+    only_started postgresql-16 16
+    step "B18. the distribution's is enabled and has no data: it can't start, theirs has data"
+    both_kinds 16 18 "" 18
+    under_systemd "" /var/lib/pgsql/data postgresql
+    only_started postgresql-18 18
+    without_systemd
 fi
 
 step "C. PostgreSQL $wanted and a chosen password"
