@@ -360,8 +360,11 @@ export async function flows({ browser, base, api, email, password, viewport, fai
     const all = (await call("GET", "/api/collections?perPage=500")).items.filter((c) => !c.system);
     const file = [...all, { name: "imported", type: "base", fields: [] }];
     await page.getByRole("button", { name: "Replace" }).click();
+    // pasting loads the collections again: the new one is added only once that is answered, so
+    // that the plan on screen lacks it (the page was idle before, and doesn't become so again)
+    const asked = page.waitForRequest((r) => r.url().includes("/api/collections?"));
     await page.getByLabel("The collections to import, as JSON").fill(JSON.stringify(file));
-    await page.waitForLoadState("networkidle");
+    await (await asked).response();
     await call("POST", "/api/collections", { name: "invoices", fields: [{ name: "total", type: "number" }] });
     const run = page.getByRole("button", { name: "Import", exact: true });
     await run.click();
