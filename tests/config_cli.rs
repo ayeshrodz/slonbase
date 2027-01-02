@@ -262,6 +262,7 @@ fn validate_and_set_refuse_what_only_a_start_would_find() {
         ("database.statement_timeout", "3000000"),
         ("server.bind", "http://h:80"),
         ("server.bind", "::1"),
+        ("server.bind", "[::1:8090"),
     ] {
         let out = run(dir.path(), &["config", "set", key, value]);
         assert!(!out.ok, "{key} = {value} was taken");
