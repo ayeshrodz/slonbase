@@ -14,6 +14,8 @@ use crate::app::{App, Mode};
 use crate::config::{self, Overrides};
 use crate::{db, server, setup};
 
+mod config_command;
+
 #[derive(Parser)]
 #[command(
     name = "slonbase",
@@ -333,6 +335,11 @@ enum Command {
         #[arg(long, env = "SLONBASE_SETUP_TOKEN", hide_env_values = true)]
         setup_token: Option<String>,
     },
+    /// Read and change the server's configuration (the config file).
+    Config {
+        #[command(subcommand)]
+        action: config_command::ConfigAction,
+    },
     /// Set up slonbase without the web wizard: initialize the database and
     /// create the first superuser. A --database-url passed here is saved to the config file.
     Setup {
@@ -472,12 +479,23 @@ pub async fn run(extensions: Extensions) -> ExitCode {
     }
 }
 
+/// Whether `--config` or `SLONBASE_CONFIG` names the config file, wherever the flag stands.
+fn named_config(matches: &clap::ArgMatches) -> bool {
+    std::iter::successors(Some(matches), |m| m.subcommand().map(|(_, sub)| sub)).any(|m| {
+        !matches!(
+            m.value_source("config"),
+            None | Some(ValueSource::DefaultValue)
+        )
+    })
+}
+
 async fn run_cli(extensions: Extensions) -> Result<()> {
     let matches = Cli::command().get_matches();
     // global flags can appear before or after the subcommand
     let url_from_flag = std::iter::once(&matches)
         .chain(matches.subcommand().map(|(_, sub)| sub))
         .any(|m| m.value_source("database_url") == Some(ValueSource::CommandLine));
+    let config_named = named_config(&matches);
     let cli = Cli::from_arg_matches(&matches)?;
 
     let overrides = Overrides {
@@ -521,6 +539,9 @@ async fn run_cli(extensions: Extensions) -> Result<()> {
                 extensions,
             )
             .await
+        }
+        Command::Config { action } => {
+            config_command::run(action, &cli.config, config_named, overrides)
         }
         Command::Health => {
             let loaded = config::load(&cli.config, overrides)?;

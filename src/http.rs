@@ -12,12 +12,8 @@ use rustls::pki_types::pem::PemObject;
 /// Extra CA certificates (`server.http_ca_file`), set once at startup.
 static EXTRA_ROOTS: OnceLock<Vec<CertificateDer<'static>>> = OnceLock::new();
 
-/// Trusts the certificates of a PEM file for outbound HTTPS, besides the Mozilla roots. Call it
-/// before the first request; it applies to the whole process, and only the first call counts.
-pub fn trust(ca_file: Option<&Path>) -> Result<()> {
-    let Some(path) = ca_file else {
-        return Ok(());
-    };
+/// The certificates of an HTTP CA file, refused when [`trust`] would refuse them.
+pub(crate) fn certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>> {
     let mut certs = Vec::new();
     for cert in CertificateDer::pem_file_iter(path)
         .with_context(|| format!("failed to read the HTTP CA file {}", path.display()))?
@@ -33,6 +29,16 @@ pub fn trust(ca_file: Option<&Path>) -> Result<()> {
             .add(cert.clone())
             .with_context(|| format!("invalid certificate in {}", path.display()))?;
     }
+    Ok(certs)
+}
+
+/// Trusts the certificates of a PEM file for outbound HTTPS, besides the Mozilla roots. Call it
+/// before the first request; it applies to the whole process, and only the first call counts.
+pub fn trust(ca_file: Option<&Path>) -> Result<()> {
+    let Some(path) = ca_file else {
+        return Ok(());
+    };
+    let certs = certificates(path)?;
     if EXTRA_ROOTS.set(certs).is_err() {
         tracing::debug!("the HTTP CA file was already loaded");
     }

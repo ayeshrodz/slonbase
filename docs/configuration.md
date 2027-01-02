@@ -71,7 +71,8 @@ file, and then the defaults.
 | `setup` | `SLONBASE_SETUP_DATABASE_URL` | | none: the database URL that `setup` uses and saves to the config file ([details](cli.md#setup)) |
 | `rekey --to` | `SLONBASE_NEW_ENCRYPTION_KEY` | | none (removes the encryption) |
 
-Settings with no flag or environment variable are set in the config file only.
+Settings with no flag or environment variable are set in the config file only. You can edit the
+file, or use [`slonbase config`](cli.md#config), which checks a value before it writes it.
 
 Relative paths are relative to the working directory. The Docker image sets
 `SLONBASE_CONFIG=/data/slonbase.toml` and keeps the paths under `/data`. The packages pass

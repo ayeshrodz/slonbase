@@ -54,6 +54,15 @@ fn parse_url(url: &str, cfg: &DatabaseConfig) -> Result<tokio_postgres::Config> 
     Ok(pg)
 }
 
+/// What [`manager`] would refuse in a connection URL, without connecting.
+pub(crate) fn check_url(url: &str, mode: crate::tls::KeyExchange) -> Result<()> {
+    // (the parser's message isn't repeated: it may quote the URL)
+    let mut pg: tokio_postgres::Config = url
+        .parse()
+        .map_err(|_| anyhow::anyhow!("not a PostgreSQL connection URL"))?;
+    require_post_quantum(&mut pg, mode)
+}
+
 /// Whether the URL sets `keepalives_idle` itself (what the driver parsed doesn't say: its
 /// default is a value too).
 fn sets_keepalives_idle(url: &str) -> bool {
@@ -288,6 +297,13 @@ pub async fn listen(
 }
 
 fn tls_connector(ca_file: Option<&Path>) -> Result<tls::MakeTls> {
+    Ok(tls::MakeTls::new(crate::tls::database_config(roots(
+        ca_file,
+    )?)))
+}
+
+/// The certificates trusted for database connections: Mozilla's, and those of `ca_file`.
+pub(crate) fn roots(ca_file: Option<&Path>) -> Result<rustls::RootCertStore> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 
@@ -300,7 +316,7 @@ fn tls_connector(ca_file: Option<&Path>) -> Result<tls::MakeTls> {
         }
     }
 
-    Ok(tls::MakeTls::new(crate::tls::database_config(roots)))
+    Ok(roots)
 }
 
 /// What one fresh connection with `url` negotiates: the TLS key exchange group, or `None` when
